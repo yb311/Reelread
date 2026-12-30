@@ -23,6 +23,9 @@ Run the tests:
 xcodebuild -project OmniVideo.xcodeproj -scheme OmniVideo -derivedDataPath build test
 ```
 
+All of them take about six minutes. GitHub leaves out the three that work through hours of video (`testALong…`), so run
+these on your own Mac before pushing changes to the processing.
+
 Build a release:
 
 ```bash
