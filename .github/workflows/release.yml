@@ -35,10 +35,23 @@ jobs:
             -skip-testing:OmniVideoTests/PipelineTests/testALongStretchIsWatchedInParts \
             -skip-testing:OmniVideoTests/PipelineTests/testALongVideoIsWorkedThroughInParts \
             -skip-testing:OmniVideoTests/PipelineTests/testALongRecordingIsListenedToInParts \
-            -test-timeouts-enabled YES -default-test-execution-time-allowance 600 > tests.log 2>&1 || failed=1
+            -test-timeouts-enabled YES -default-test-execution-time-allowance 180 -maximum-test-execution-time-allowance 180 > tests.log 2>&1 || failed=1
           echo "Slowest:"; grep -E "^Test Case .*(passed|failed) \(" tests.log | sed -E "s/.*\.([A-Za-z]+ [A-Za-z0-9]+)\]' ([a-z]+) \(([0-9.]+).*/\3 \2 \1/" | sort -rn | head -8
+          echo "Never finished:"; comm -23 <(grep -E "^Test Case .* started" tests.log | cut -d"'" -f2 | sort -u) <(grep -E "^Test Case .*(passed|failed|skipped) \(" tests.log | cut -d"'" -f2 | sort -u)
           [ $failed = 0 ] || { grep -E "error: |\*\* |Restarting|crash" tests.log | grep -v ProcessSuspension | sort -u | cut -c1-500 | head -40; exit 1; }
           grep -E "Executed [0-9]+ test" tests.log | tail -1
+
+      # Holds what the app was doing when a test hung.
+      - name: Keep the results of a failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: tests
+          path: |
+            tests.log
+            build/test/Logs/Test/*.xcresult
+            ~/Library/Logs/DiagnosticReports
+          retention-days: 7
 
       - name: Are the keys there?
         id: keys
