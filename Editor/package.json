@@ -1,0 +1,25 @@
+{
+  "name": "reelread-editor",
+  "private": true,
+  "type": "module",
+  "license": "UNLICENSED",
+  "scripts": {
+    "build": "esbuild src/editor.js --bundle --minify --format=iife --target=safari18 --legal-comments=none --outfile=../OmniVideo/Resources/editor.js && cp src/editor.css ../OmniVideo/Resources/editor.css && (cd node_modules && for d in prosemirror-* orderedmap rope-sequence w3c-keyname; do echo \"== $d\"; cat \"$d/LICENSE\"; echo; done) > ../OmniVideo/Resources/EditorLicenses.txt"
+  },
+  "dependencies": {
+    "prosemirror-commands": "1.7.3",
+    "prosemirror-dropcursor": "1.8.4",
+    "prosemirror-gapcursor": "1.4.1",
+    "prosemirror-history": "1.5.3",
+    "prosemirror-inputrules": "1.7.0",
+    "prosemirror-keymap": "1.2.3",
+    "prosemirror-model": "1.26.0",
+    "prosemirror-state": "1.4.4",
+    "prosemirror-tables": "1.8.5",
+    "prosemirror-transform": "1.14.0",
+    "prosemirror-view": "1.46.0"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  }
+}
