@@ -42,11 +42,13 @@ export const schema = new Schema({
 
     row: { content: "object+", parseDOM: [{ tag: "div.row" }], toDOM: () => ["div", { class: "row" }, 0] },
     still: {
-      content: "ptitle ptext", group: "object", isolating: true, defining: true, draggable: false,
+      content: "ptitle ptext pmark*", group: "object", isolating: true, defining: true, draggable: false,
       attrs: { ...ids("id", "time", "label"), side: { default: false } },
       parseDOM: [{ tag: "div.still", getAttrs: read(), contentElement: ".caption" }], toDOM: n => ["div", { class: "still", ...kept(n) }, ["div", { class: "caption" }, 0]],
     },
     ptitle: field("ptitle"), ptext: field("ptext"),
+    // Something pointed out in the picture, and what it is. The numbers are shares of the picture: from a corner to the one opposite, or from the end of an arrow to its tip.
+    pmark: field("pmark", { attrs: { kind: { default: "box" }, x: { default: .3 }, y: { default: .3 }, w: { default: .4 }, h: { default: .4 } }, parseDOM: [{ tag: "div.pmark", getAttrs: read() }], toDOM: n => ["div", { class: "pmark", ...kept(n) }, 0] }),
     snippet: {
       content: "text*", marks: "", group: "object", code: true, isolating: true, defining: true, attrs: { ...ids("id"), kind: { default: "code" }, detail: { default: "" } },
       parseDOM: [{ tag: "div.snippet", getAttrs: read(), contentElement: ".source", preserveWhitespace: "full" }], toDOM: n => ["div", { class: "snippet", ...kept(n) }, ["div", { class: "source" }, 0]],
@@ -75,6 +77,8 @@ export const schema = new Schema({
     br: { group: "inline", inline: true, selectable: false, parseDOM: [{ tag: "br" }], toDOM: () => ["br"] },
   },
   marks: {
+    // Outermost, as in the text it is saved as.
+    marker: { attrs: { note: { default: "" } }, inclusive: false, parseDOM: [{ tag: "mark", getAttrs: m => ({ note: m.getAttribute("title") ?? "" }) }], toDOM: m => ["mark", m.attrs.note ? { title: m.attrs.note, class: "noted" } : {}, 0] },
     link: { attrs: { href: {} }, inclusive: false, parseDOM: [{ tag: "a[href]", getAttrs: a => /^(https?|mailto):/i.test(a.getAttribute("href")) && { href: a.getAttribute("href") } }], toDOM: m => ["a", { href: m.attrs.href, title: m.attrs.href }, 0] },
     bold: { parseDOM: [{ tag: "strong" }, { tag: "b", getAttrs: b => b.style.fontWeight !== "normal" && null }, { style: "font-weight", getAttrs: v => /^(bold|[6-9]\d\d)/.test(v) && null }], toDOM: () => ["strong", 0] },
     italic: { parseDOM: [{ tag: "em" }, { tag: "i" }, { style: "font-style=italic" }], toDOM: () => ["em", 0] },

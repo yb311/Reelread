@@ -10,7 +10,7 @@ import { gapCursor, GapCursor } from "prosemirror-gapcursor"
 import { tableEditing, isInTable } from "prosemirror-tables"
 import { schema, N, M } from "./schema.js"
 import * as C from "./commands.js"
-import { app, h, button, icon, nodeViews, looks, names, ai, setStates, handle, edges, bubble, diagramTools, chose, menu, insertions, placeOf, contextMenu, dropPlace } from "./parts.js"
+import { app, h, button, icon, nodeViews, looks, names, ai, setStates, handle, edges, bubble, diagramTools, markTools, setMarking, keepNote, chose, menu, insertions, placeOf, contextMenu, dropPlace } from "./parts.js"
 
 let view = null, timer = null, generation = 0
 app.can = {}
@@ -48,7 +48,7 @@ const leave = end => (state, dispatch) => {
 const keys = keymap({
   ArrowLeft: leave("from"), ArrowRight: leave("to"),
   Enter: enter, "Shift-Enter": chainCommands(brk, enter), Backspace: C.backspace, Tab: C.tab(false), "Shift-Tab": C.tab(true), "Mod-a": C.selectAll,
-  "Mod-b": toggleMark(M.bold), "Mod-i": toggleMark(M.italic), "Mod-e": toggleMark(M.mono), "Mod-z": undo, "Shift-Mod-z": redo, "Mod-y": redo,
+  "Mod-b": toggleMark(M.bold), "Mod-i": toggleMark(M.italic), "Mod-e": toggleMark(M.mono), "Shift-Mod-h": toggleMark(M.marker), "Mod-z": undo, "Shift-Mod-z": redo, "Mod-y": redo,
   Escape: (_, __, v) => { const large = document.querySelector(".diagram.large"); if (large) { large.querySelector(".bar .tool:last-child").click(); return true } v.dom.blur(); return true },
 })
 const becomes = (pattern, style) => new InputRule(pattern, (state, match, from, to) => {
@@ -92,7 +92,7 @@ function dispatch(tr) {
   app.post("undo", { can: undoDepth(view.state) > 0 })
 }
 
-const create = doc => EditorState.create({ doc, plugins: [slash, rules, keys, keymap({ ...baseKeymap, Enter: enter }), history({ newGroupDelay: 600 }), names, looks, ai, tableEditing(), dropCursor({ color: "var(--ink)", width: 3 }), gapCursor(), diagramTools, handle, edges, bubble] })
+const create = doc => EditorState.create({ doc, plugins: [slash, rules, keys, keymap({ ...baseKeymap, Enter: enter }), history({ newGroupDelay: 600 }), names, looks, ai, tableEditing(), dropCursor({ color: "var(--ink)", width: 3 }), gapCursor(), diagramTools, markTools, handle, edges, bubble] })
 
 /// The notes of the video, also when they were made again.
 function setDoc(json, number) {
@@ -141,6 +141,13 @@ app.stateView = (v, state) => {
   box.querySelectorAll(".item.numbered").forEach(item => { item.dataset.n = JSON.parse(item.dataset.attrs).n + "." })
   return h("div", { class: "widget suggest" }, h("div", { class: "head" }, s.suggestion), box, h("div", { class: "actions" },
     button("main", s.accept, () => { accept(key, nodes); app.post("dismiss", { section: key }) }, s.accept), button("plain", s.discard, () => app.post("dismiss", { section: key }), s.discard)))
+}
+
+/// What the AI pointed out in a still, in place of what was there.
+function annotate(id, marks) {
+  let at = null
+  view.state.doc.descendants((n, pos) => { if (n.type === N.still && n.attrs.id === id) at ??= pos; return at === null && !n.isTextblock })
+  if (at !== null) C.setMarks(view, at, marks.map(m => Node.fromJSON(schema, m)))
 }
 
 /// Pictures and diagrams a suggestion leaves out stay, below the text.
@@ -193,8 +200,8 @@ window.omni = {
     if (header) setHeader(header)
     setDoc(doc, generation)
   },
-  setDoc, setHeader, setLook, setActive, chose, insert, setCan: can => { app.can = can }, states: states => setStates(view, states),
-  undo: () => undo(view.state, view.dispatch, view), flush: send,
+  setDoc, setHeader, setLook, setActive, chose, insert, setCan: can => { app.can = can }, states: states => setStates(view, states), marking: setMarking, annotate,
+  undo: () => undo(view.state, view.dispatch, view), flush: () => { keepNote(); send() },
   get view() { return view },
 }
 // Anything that takes the keyboard, also the fields for tags and links.

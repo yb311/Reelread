@@ -3,22 +3,24 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 enum ExportOutput: String, CaseIterable, Identifiable {
-    case notesPDF, notesMarkdown, notesJSON, subtitles, text
+    case notesPDF, notesWord, notesMarkdown, notesJSON, subtitles, text
     var id: String { rawValue }
     var title: String {
         switch self {
         case .notesPDF: L("笔记 PDF")
+        case .notesWord: L("笔记 Word")
         case .notesMarkdown: L("笔记 Markdown（带图片）")
         case .notesJSON: L("笔记 JSON")
         case .subtitles: L("字幕 SRT + VTT")
         case .text: L("字幕纯文本")
         }
     }
-    var needsNotes: Bool { [.notesPDF, .notesMarkdown, .notesJSON].contains(self) }
+    var needsNotes: Bool { [.notesPDF, .notesWord, .notesMarkdown, .notesJSON].contains(self) }
 
     func fileNames(_ base: String) -> [String] {
         switch self {
         case .notesPDF: ["\(base).pdf"]
+        case .notesWord: ["\(base).docx"]
         case .notesMarkdown: ["\(base).md"]
         case .notesJSON: ["\(base).json"]
         case .subtitles: ["\(base).srt", "\(base).vtt"]
@@ -65,13 +67,17 @@ enum Exporter {
                 if !used.isEmpty {
                     let target = directory.appendingPathComponent(folder)
                     try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
+                    let marks = note!.sections.reduce(into: [String: [StillMark]]()) { $0.merge($1.marks ?? [:]) { a, _ in a } }
                     for frame in used where !FileManager.default.fileExists(atPath: target.appendingPathComponent(frame.file).path) {
-                        try FileManager.default.copyItem(at: library.frameURL(frame, of: item.id), to: target.appendingPathComponent(frame.file))
+                        let source = library.frameURL(frame, of: item.id), copy = target.appendingPathComponent(frame.file)
+                        if let list = marks[Placed.ref(frame.id)], let image = MediaTools.thumbnail(source, maxPixels: 4000), let data = MediaTools.jpeg(MarkedStill.draw(list, on: image), quality: 0.9) { try data.write(to: copy) }
+                        else { try FileManager.default.copyItem(at: source, to: copy) }
                     }
                 }
                 try write(Data(markdown(item, note!, frames, folder: folder).utf8), "\(base).md")
             case .notesJSON: try write(json(item, note!, frames), "\(base).json")
             case .notesPDF: try write(pdf(item, note!, frames, library), "\(base).pdf")
+            case .notesWord: try write(word(item, note!, frames, library), "\(base).docx")
             case .subtitles:
                 try write(Data(Subtitles.export(lines, as: .srt, speakers: speakers, content: content).utf8), "\(base).srt")
                 try write(Data(Subtitles.export(lines, as: .vtt, speakers: speakers, content: content).utf8), "\(base).vtt")
@@ -83,10 +89,12 @@ enum Exporter {
 
     static func markdown(_ item: MediaItem, _ note: Note, _ frames: [String: Frame], folder: String) -> String {
         let path = folder.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? folder
-        var out = "# \(item.title)\n\n\(note.overview)\n"
+        var footnotes: [String] = []
+        func common(_ text: String) -> String { Marker.common(text, footnotes: &footnotes) }
+        var out = "# \(item.title)\n\n\(common(note.overview))\n"
         if !note.highlights.isEmpty {
             out += "\n## \(item.kind == .conversation ? L("结论") : L("要点"))\n\n"
-            out += note.highlights.map { "- \($0.text)" + ($0.time.map { " (\(Timecode.string($0)))" } ?? "") }.joined(separator: "\n") + "\n"
+            out += note.highlights.map { "- \(common($0.text))" + ($0.time.map { " (\(Timecode.string($0)))" } ?? "") }.joined(separator: "\n") + "\n"
         }
         if !note.actions.isEmpty {
             out += "\n## \(L("待办"))\n\n"
@@ -98,6 +106,7 @@ enum Exporter {
             let left = section.unplaced
             func picture(_ frame: Frame, _ caption: String = "") -> String {
                 "![\(caption.isEmpty ? Timecode.string(frame.time) : caption)](\(path)/\(frame.file))" + (caption.isEmpty ? "" : "\n*\(caption.replacingOccurrences(of: " | ", with: ": "))*")
+                    + (section.marks?[Placed.ref(frame.id)] ?? []).enumerated().filter { !$1.text.isEmpty }.map { "  \n\($0 + 1). \($1.text)" }.joined()
             }
             func code(_ snippet: Snippet) -> String {
                 snippet.kind == .formula ? "$$\(snippet.detail.isEmpty ? snippet.text : snippet.detail)$$" : "```\(snippet.detail)\n\(snippet.text)\n```"
@@ -109,6 +118,7 @@ enum Exporter {
                 out += "\n" + section.body.components(separatedBy: "\n").compactMap { line -> String? in
                     guard let placed = Placed(line) else {
                         // Headings go below that of the section, and the lines of an exchange stay lines.
+                        let line = common(line)
                         if line.hasPrefix("## ") { return "#" + line }
                         let text = line.replacing(/^\s*>\s*\[!(.*?)\]\s*/) { "> **\($0.1)**  \n> " }
                         return line.hasPrefix(">") ? text + "  " : text
@@ -122,6 +132,7 @@ enum Exporter {
             for snippet in left.snippets { out += "\n\(code(snippet))\n" }
             for diagram in left.diagrams { out += "\n\(diagram.markdown)\n" }
         }
+        if !footnotes.isEmpty { out += "\n" + footnotes.enumerated().map { "[^\($0 + 1)]: \($1.replacingOccurrences(of: "\n", with: " "))\n" }.joined() }
         return out
     }
 
@@ -134,6 +145,7 @@ enum Exporter {
             "diagrams": try diagrams(note.diagrams),
             "sections": try note.sections.map { section in
                 ["start": section.start, "title": section.title, "body": section.body,
+                 "marks": (section.marks ?? [:]).mapValues { $0.map { ["kind": $0.kind.rawValue, "x": $0.x, "y": $0.y, "w": $0.w, "h": $0.h, "text": $0.text] as [String: Any] } },
                  "stills": section.frameIDs.compactMap { frames[$0]?.time },
                  "pictures": section.frameIDs.compactMap { id in frames[id].map { ["ref": Placed.ref(id), "time": $0.time] as [String: Any] } },
                  "snippets": section.snippets.map { ["kind": $0.kind.rawValue, "detail": $0.detail, "text": $0.text] },
@@ -141,6 +153,114 @@ enum Exporter {
             },
         ]
         return try JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+    }
+
+    // MARK: Word
+
+    static func word(_ item: MediaItem, _ note: Note, _ frames: [String: Frame], _ library: Library) -> Data {
+        var file = WordFile(title: item.title)
+        func grey(_ text: String) -> String { WordFile.plain(text, color: "56626A", size: 9.5) }
+        func heading(_ text: String, _ level: Int, time: Double? = nil) -> String {
+            WordFile.paragraph(WordFile.plain(text) + (time.map { grey("   " + Timecode.string($0)) } ?? ""), style: "Heading\(level)")
+        }
+        func table(_ rows: [[String]]) -> String {
+            let count = rows.map(\.count).max() ?? 0
+            let shares = (0..<count).map { n in min(max(rows.compactMap { n < $0.count ? $0[n].reduce(0) { $0 + MarkdownText.width($1) } : nil }.max() ?? 0, 5), 24) + 1 }
+            let cells = rows.enumerated().map { n, row in (row + Array(repeating: "", count: count - row.count)).map { WordFile.paragraph(file.rich($0, bold: n == 0), more: "<w:spacing w:after=\"0\"/>") } }
+            return WordFile.table(cells, shares: shares, hasLines: true)
+        }
+        func diagram(_ diagram: Diagram) -> String {
+            let title = WordFile.paragraph(WordFile.plain(diagram.title.isEmpty ? diagram.kind.title : diagram.title, bold: true), keepsWithNext: true)
+            // What is a table stays one that can be worked on.
+            if diagram.kind == .comparison { return title + table([diagram.columns] + diagram.rows) }
+            var plain = diagram
+            plain.title = ""
+            guard let image = DiagramDrawing.picture(plain), let bitmap = image.tiffRepresentation.flatMap(NSBitmapImageRep.init(data:)), let data = bitmap.representation(using: .png, properties: [:]) else { return "" }
+            return title + file.picture(data, type: "png", size: image.size, height: 600, name: diagram.title)
+        }
+        func still(_ frame: Frame, _ caption: Placed, _ marks: [StillMark], width: CGFloat) -> String {
+            guard let image = MediaTools.thumbnail(library.frameURL(frame, of: item.id), maxPixels: 1600), let data = MediaTools.jpeg(MarkedStill.draw(marks, on: image), quality: 0.85) else { return "" }
+            let (title, text) = caption.parts
+            var lines = title.isEmpty ? "" : WordFile.plain(title, bold: true, color: "101619")
+            if !text.isEmpty { lines += (lines.isEmpty ? "" : "<w:r><w:br/></w:r>") + WordFile.plain(text) }
+            for (n, mark) in marks.enumerated() where !mark.text.isEmpty { lines += (lines.isEmpty ? "" : "<w:r><w:br/></w:r>") + WordFile.plain("\(n + 1)  ", bold: true, color: "101619") + WordFile.plain(mark.text) }
+            return file.picture(data, type: "jpeg", size: CGSize(width: image.width, height: image.height), width: min(width, 400), height: 260, name: title.isEmpty ? Timecode.string(frame.time) : title, keepsWithNext: !lines.isEmpty)
+                + (lines.isEmpty ? "" : WordFile.paragraph(lines, style: "Caption"))
+        }
+        func blocks(_ list: [MarkdownText.Block], in section: NoteSection?, placed: ([Placed], CGFloat) -> String = { _, _ in "" }) -> String {
+            var wasNumber: Int?
+            return list.map { block -> String in
+                defer { if case .bullet(let mark, _) = block, let n = Int(mark.dropLast()) { wasNumber = n } else { wasNumber = nil } }
+                switch block {
+                case .paragraph(let s): return WordFile.paragraph(file.rich(s))
+                case .heading(let s, let level): return WordFile.paragraph(file.rich(s), style: level <= 2 ? "Heading2" : "Heading3")
+                case .bullet(let mark, let s):
+                    let number = Int(mark.dropLast())
+                    return file.item(file.rich(s), number.map { n in .number(n, restarts: wasNumber.map { $0 >= n } ?? true) } ?? .bullet)
+                case .quote(let s): return WordFile.paragraph(file.rich(s), style: "Quote")
+                case .callout(let title, let s):
+                    return (title.isEmpty ? "" : WordFile.paragraph(WordFile.plain(title, bold: true, color: "56626A", size: 9.5), style: "Box", keepsWithNext: !s.isEmpty, more: s.isEmpty ? "" : "<w:spacing w:after=\"0\"/>"))
+                        + (s.isEmpty ? "" : WordFile.paragraph(file.rich(s), style: "Box"))
+                case .code(let s): return WordFile.paragraph(WordFile.plain(s), style: "Code")
+                case .table(let rows): return table(rows)
+                case .placed(let list): return placed(list, WordFile.width)
+                }
+            }.joined()
+        }
+
+        file.add(WordFile.paragraph(WordFile.plain(item.title), style: "Title"))
+        file.add(WordFile.paragraph(grey("\(item.kind.title)  ·  \(Timecode.spoken(item.duration))")))
+        file.add(blocks(MarkdownText.blocks(note.overview), in: nil))
+        if !note.highlights.isEmpty {
+            file.add(heading(item.kind == .conversation ? L("结论") : L("要点"), 1))
+            for h in note.highlights { file.add(file.item(file.rich(h.text) + (h.time.map { grey("   " + Timecode.string($0)) } ?? ""), .bullet)) }
+        }
+        if !note.actions.isEmpty {
+            file.add(heading(L("待办"), 1))
+            for a in note.actions { file.add(WordFile.paragraph(WordFile.plain((a.done ? "☑  " : "☐  ") + a.text + (a.owner.isEmpty ? "" : "（\(a.owner)）")), style: "ListParagraph")) }
+        }
+        for d in note.diagrams ?? [] { file.add(diagram(d)) }
+        for (n, section) in note.sections.enumerated() {
+            file.add(heading((item.kind == .tutorial ? "\(n + 1). " : "") + section.title, 1, time: section.start))
+            func code(_ snippet: Snippet) -> String { WordFile.paragraph(WordFile.plain(snippet.text), style: snippet.kind == .formula ? "Quote" : "Code") }
+            func one(_ placed: Placed, _ width: CGFloat) -> String {
+                if let d = section.diagrams?.first(where: { $0.ref == placed.ref }) { return diagram(d) }
+                if let snippet = section.snippets.first(where: { $0.ref == placed.ref }) { return code(snippet) }
+                guard placed.isStill, let frame = frames["\(item.id)/\(placed.ref)"] else { return "" }
+                return still(frame, placed, section.marks?[placed.ref] ?? [], width: width)
+            }
+            /// Several stills stand beside each other, everything else one below the other.
+            func placed(_ list: [Placed], _ width: CGFloat) -> String {
+                guard list.count > 1, list.allSatisfy(\.isStill) else { return list.map { one($0, width) }.joined() }
+                let columns = list.count == 2 || list.count == 4 ? 2 : 3
+                let rows = stride(from: 0, to: list.count, by: columns).map { first in
+                    (first..<first + columns).map { $0 < list.count ? one(list[$0], width / CGFloat(columns) - 10) : "" }
+                }
+                return WordFile.table(rows, shares: Array(repeating: 1, count: columns), hasLines: false)
+            }
+            let left = section.unplaced, stills = left.frameIDs.map { Placed(ref: Placed.ref($0)) }
+            if !section.isLaidOut { file.add(stills.map { one($0, WordFile.width) }.joined()) }
+            let rows = NoteRow.rows(section.body) { placed in
+                section.diagrams?.contains { $0.ref == placed.ref } == true || section.snippets.contains { $0.ref == placed.ref } || frames["\(item.id)/\(placed.ref)"] != nil
+            }
+            // Lists go on from one block to the next, so blocks that follow each other are written together.
+            var open: [MarkdownText.Block] = []
+            func close() { file.add(blocks(open, in: section, placed: placed)); open = [] }
+            for row in rows {
+                switch row {
+                case .block(let block): open.append(block)
+                case .side(let picture, let beside):
+                    close()
+                    if picture.isStill { file.add(WordFile.table([[blocks(beside, in: section), one(picture, WordFile.width * 0.43)]], shares: [54, 46], hasLines: false)) }
+                    else { file.add(one(picture, WordFile.width) + blocks(beside, in: section)) }
+                }
+            }
+            close()
+            if section.isLaidOut { file.add(stills.map { one($0, WordFile.width) }.joined()) }
+            for snippet in left.snippets { file.add(code(snippet)) }
+            for d in left.diagrams { file.add(diagram(d)) }
+        }
+        return file.data()
     }
 
     // MARK: PDF
@@ -188,18 +308,22 @@ enum Exporter {
                 Text(Timecode.string(section.start)).font(.system(size: 9.5, design: .monospaced)).foregroundStyle(Color(white: 0.4))
             }, before: 14, gap: 8, keepWithNext: true, chapter: section.title)
             let left = section.unplaced
+            var style = NoteStyle.print
+            style.marks = section.marks ?? [:]
             func stills() {
                 for frame in left.frameIDs.compactMap({ frames[$0] }) {
-                    guard let image = picture(library.frameURL(frame, of: item.id)) else { continue }
+                    let marks = style.marks[Placed.ref(frame.id)] ?? []
+                    guard let image = picture(library.frameURL(frame, of: item.id), marks) else { continue }
                     // Small enough for two or three to share a page, still sharp when zoomed in.
                     let scale = min(370 / CGFloat(image.width), 230 / CGFloat(image.height))
                     add(printed(image).frame(width: CGFloat(image.width) * scale, height: CGFloat(image.height) * scale), gap: 8)
+                    if !marks.isEmpty { add(MarkLegend(marks: marks, size: 9.5, ink: .black), gap: 8) }
                 }
             }
             func code(_ snippet: Snippet) -> BlockView { BlockView(block: snippet.kind == .formula ? .paragraph(snippet.text) : .code(snippet.text), style: .print, draw: nil) }
             func draw(_ placed: Placed) -> AnyView? {
                 if let snippet = section.snippets.first(where: { $0.ref == placed.ref }) { return AnyView(code(snippet)) }
-                guard placed.isStill, let frame = frames["\(item.id)/\(placed.ref)"], let image = picture(library.frameURL(frame, of: item.id)) else { return nil }
+                guard placed.isStill, let frame = frames["\(item.id)/\(placed.ref)"], let image = picture(library.frameURL(frame, of: item.id), style.marks[placed.ref] ?? []) else { return nil }
                 return AnyView(printed(image).aspectRatio(CGFloat(image.width) / CGFloat(image.height), contentMode: .fit).frame(maxHeight: 250, alignment: .leading))
             }
             if !section.isLaidOut { stills() }
@@ -211,7 +335,7 @@ enum Exporter {
                 if case .block(.placed(let list)) = row, let diagrams = section.diagrams?.filter({ d in list.contains { $0.ref == d.ref } }), !diagrams.isEmpty {
                     add(diagrams)
                     let rest = list.filter { p in !diagrams.contains { $0.ref == p.ref } }
-                    if !rest.isEmpty { add(NoteRowView(row: .block(.placed(rest)), style: .print, draw: draw).font(.system(size: 11)), gap: 10) }
+                    if !rest.isEmpty { add(NoteRowView(row: .block(.placed(rest)), style: style, draw: draw).font(.system(size: 11)), gap: 10) }
                     continue
                 }
                 if case .side(let placed, let blocks) = row, let diagram = section.diagrams?.first(where: { $0.ref == placed.ref }) {
@@ -231,7 +355,7 @@ enum Exporter {
                     }
                 default: break
                 }
-                add(NoteRowView(row: row, style: .print, draw: draw).font(.system(size: 11)), gap: isPicture ? 10 : 6, keepWithNext: isHeading)
+                add(NoteRowView(row: row, style: style, draw: draw).font(.system(size: 11)), gap: isPicture ? 10 : 6, keepWithNext: isHeading)
             }
             if section.isLaidOut { stills() }
             for snippet in left.snippets { add(code(snippet).font(.system(size: 11)), gap: 8) }
@@ -298,8 +422,8 @@ enum Exporter {
     }
 
     /// As a JPEG, which a PDF keeps as it is. Other pictures are stored pixel by pixel.
-    private static func picture(_ url: URL) -> CGImage? {
-        guard let image = MediaTools.thumbnail(url, maxPixels: 1200) else { return nil }
+    private static func picture(_ url: URL, _ marks: [StillMark]) -> CGImage? {
+        guard let image = MediaTools.thumbnail(url, maxPixels: 1200).map({ MarkedStill.draw(marks, on: $0) }) else { return nil }
         let data = NSMutableData()
         guard let target = CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil) else { return image }
         CGImageDestinationAddImage(target, image, [kCGImageDestinationLossyCompressionQuality: 0.85] as CFDictionary)

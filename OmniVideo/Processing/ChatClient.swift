@@ -23,6 +23,8 @@ struct ChatClient: AIClient {
     /// Added to every request.
     var extras: @Sendable () -> [String: Any] = { [:] }
     var format = Format.common
+    /// What runs on this Mac costs nothing, so it is not counted.
+    var isFree = false
     /// Called after every request.
     var finished: @Sendable () async -> Void = {}
 
@@ -109,6 +111,10 @@ struct ChatClient: AIClient {
         request.httpBody = try AITransport.body(format == .ollama ? inOllamasWords(body) : body)
         let (data, _) = try await transport.send(request, attempts: 3)
         let answer = try transport.object(data)
+        if !isFree, let used = answer["usage"] as? [String: Any] {
+            func count(_ name: String) -> Int { (used[name] as? NSNumber)?.intValue ?? 0 }
+            Meter.add(Usage(provider: transport.provider, model: body["model"] as? String ?? "", input: count("prompt_tokens"), output: count("completion_tokens")))
+        }
         let message = format == .ollama ? answer["message"] : (answer["choices"] as? [[String: Any]])?.first?["message"]
         var text = (message as? [String: Any])?["content"] as? String ?? ""
         // Some models think aloud first.
@@ -195,7 +201,8 @@ final class RunningJobs: @unchecked Sendable {
 
     func start(_ work: @escaping @Sendable () async throws -> String) -> String {
         let id = "direct:" + UUID().uuidString
-        lock.withLock { jobs[id] = Task.detached { try await work() } }
+        let meter = Meter.current
+        lock.withLock { jobs[id] = Task.detached { try await Meter.$current.withValue(meter) { try await work() } } }
         return id
     }
 

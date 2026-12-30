@@ -120,6 +120,7 @@ extension ChatClient {
         limits.needsBounds = true
         return ChatClient(limits: limits, abilities: ServiceAbilities(form: .schema, seesPictures: true, maxOutput: 12_000),
                    endpoint: { try await WritingEngine.shared.start(model, in: folder) }, transport: AITransport(provider: L("本地模型")),
-                   extras: { ["chat_template_kwargs": ["enable_thinking": false], "cache_prompt": true] })
+                   // Chosen more freely, words of other languages slip into the text now and then.
+                   extras: { ["chat_template_kwargs": ["enable_thinking": false], "cache_prompt": true, "temperature": 0.3] }, isFree: true)
     }
 }

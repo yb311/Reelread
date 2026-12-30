@@ -33,6 +33,8 @@ final class AppSettings {
     var length: SummaryLength { didSet { store(length.rawValue, "length") } }
     var defaultMode: ProcessingMode { didSet { store(defaultMode.rawValue, "defaultMode") } }
     var askOnImport: Bool { didSet { store(askOnImport, "askOnImport") } }
+    /// Whether new notes get marks in the stills where something important is hard to find.
+    var marksStills: Bool { didSet { store(marksStills, "marksStills") } }
     /// Send the AI the whole video, besides the stills, subtitles and text in the picture.
     var watchesVideos: Bool { didSet { store(watchesVideos, "watchesVideos") } }
     var theme: ThemeSetting { didSet { store(theme.rawValue, "theme") } }
@@ -77,6 +79,7 @@ final class AppSettings {
         length = value("length", .medium)
         defaultMode = value("defaultMode", .both)
         askOnImport = defaults.bool(forKey: "askOnImport")
+        marksStills = defaults.object(forKey: "marksStills") as? Bool ?? true
         watchesVideos = defaults.bool(forKey: "watchesVideos")
         theme = value("theme", .system)
         language = value("language", .auto)

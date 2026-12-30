@@ -25,7 +25,7 @@ enum DebugDriver {
     }
 
     private static var window: NSWindow? {
-        NSApp.windows.filter { $0.isVisible && $0.canBecomeKey }.max { $0.orderedIndex > $1.orderedIndex }
+        NSApp.windows.filter { $0.isVisible && $0.canBecomeKey && $0.styleMask.contains(.titled) }.max { $0.orderedIndex > $1.orderedIndex }
     }
 
     private static func run(_ command: String, _ argument: String, _ model: AppModel) async {
@@ -40,6 +40,9 @@ enum DebugDriver {
         case "back": model.openID = nil
         case "touch": if let id = model.openID { model.library.touch(id) }
         case "redo": if let id = model.openID { model.processor.redo(.notes, id) }
+        case "recording": model.recorder.pretend()
+        case "update": print("version", Updater.version, "ready", model.updater.ready ?? "none", "automatic", model.updater.isAutomatic)
+        case "quit": NSApp.terminate(nil)
         case "setup": model.showsSetup = true
         case "ai": // ai <job> <source> [model]
             let words = argument.split(separator: " ", maxSplits: 2).map(String.init), source = words[1]

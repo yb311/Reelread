@@ -152,6 +152,7 @@ final class Processor {
         case .other: break
         }
         client.limits.needsBounds = isLocal && service.kind != .other
+        client.isFree = isLocal
         return client
     }
 
@@ -175,6 +176,23 @@ final class Processor {
         return SpeechClient(model: choice.model, base: base, key: settings.key(.service(service.id)) ?? "", transport: transport(service.name, isLocal: service.isLocal), atOnce: service.isLocal ? 1 : 6)
     }
 
+    /// Who gets paid for a job, nil where it costs nothing.
+    private func paid(_ choice: ModelChoice?) -> Usage? {
+        guard let choice else { return nil }
+        switch choice.source {
+        case ModelChoice.gemini: return Usage(provider: "Gemini", model: choice.model)
+        case ModelChoice.openAI: return Usage(provider: "OpenAI", model: choice.model)
+        case ModelChoice.mac: return nil
+        default:
+            guard let service = settings.service(choice.source), !service.isLocal || settings.abilities(choice)?.isRemote == true else { return nil }
+            return Usage(provider: service.name, model: choice.model)
+        }
+    }
+
+    func estimate(_ duration: Double, hasVideo: Bool, mode: ProcessingMode, watches: Bool) -> CostEstimate {
+        .processing(duration, hasVideo: hasVideo, mode: mode, watches: watches, subtitles: paid(transcriber), notes: paid(settings.choice(.notes)), watching: settings.watchingModel.rawValue)
+    }
+
     /// Everything a normal video needs can be done.
     var isSetUp: Bool { ai(.notes) != nil && transcriber != nil }
 
@@ -189,7 +207,7 @@ final class Processor {
         task = Task {
             // Keeps the Mac awake and the app out of App Nap while it works.
             let token = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleSystemSleepDisabled], reason: "Processing media")
-            await run(next.id)
+            await Meter.$current.withValue(Meter(item: next.id, db: library.db)) { await run(next.id) }
             ProcessInfo.processInfo.endActivity(token)
             activity = nil
             task = nil
@@ -748,6 +766,7 @@ final class Processor {
         let plan = WatchPlan(0...max(info.duration, 1), hasSpeech: try !db.lines(id).isEmpty)
         let isLong = PartPlan.isLong(info.duration, length: limits.part)
         var draft = checkpoint.draft ?? NoteDraft(), failures = 0
+        if limits.writesSectionBySection { try await writeSections(id, info.duration, &draft, checkpoint: &checkpoint, ai: ai) }
 
         while draft.until < info.duration - 0.3 || (draft.until == 0 && draft.overviews.isEmpty) {
             guard let item = library.item(id) else { throw CancellationError() }
@@ -805,7 +824,7 @@ final class Processor {
                     if limits.needsReminder {
                         parts.append(.text(Prompts.reminder(language: settings.noteLanguageName, sections: Prompts.sections(end - start, settings.length), frames: shown.count)))
                     }
-                    checkpoint.pendingJob = try await client.startJob(model: ai.model, parts: parts, schema: limits.needsBounds ? Prompts.notesSchema(sections: Prompts.sections(end - start, settings.length)) : Prompts.notesSchema)
+                    checkpoint.pendingJob = try await client.startJob(model: ai.model, parts: parts, schema: Prompts.notesSchema)
                     checkpoint.pendingChunkEnd = end
                     try db.save(checkpoint, for: id)
                 }
@@ -838,7 +857,8 @@ final class Processor {
             if end >= info.duration - 0.3 { break }
         }
 
-        if draft.overviews.count > 1 { try await combine(id, &draft, info.duration, checkpoint: &checkpoint, ai: ai) }
+        if limits.marksByItself, settings.marksStills { try await markStills(id, &draft, checkpoint: &checkpoint, ai: ai) }
+        if draft.overviews.count > 1 || (limits.writesSectionBySection && !draft.note.sections.isEmpty) { try await combine(id, &draft, info.duration, checkpoint: &checkpoint, ai: ai) }
         if !draft.overviews.isEmpty {
             try db.save(draft.note, for: id)
             library.update(id) {
@@ -854,6 +874,125 @@ final class Processor {
         checkpoint.stills = nil
         try db.save(checkpoint, for: id)
     }
+
+    /// Points out in a few stills what the notes beside them are about. The notes are good without it,
+    /// so no failure here holds them up.
+    func markStills(_ id: String, _ draft: inout NoteDraft, checkpoint: inout Checkpoint, ai: AI) async throws {
+        let db = library.db, language = settings.noteLanguageName, atOnce = (ai.client as? ChatClient)?.isFree == true ? 1 : 4
+        let lines = try db.lines(id), screen = try db.screen(id), frames = Dictionary(try db.frames(id).map { (Placed.ref($0.id), $0) }) { a, _ in a }
+        report(id, L("标注截图"), 0.895)
+        if draft.toMark == nil {
+            draft.toMark = (try? await Annotator.choose(in: draft.note.sections, frames: frames, directory: library.framesDirectory(id), ai: ai)) ?? []
+            try Task.checkCancellation()
+            checkpoint.draft = draft
+            try db.save(checkpoint, for: id)
+        }
+        while let now = draft.toMark?.prefix(atOnce), !now.isEmpty {
+            let found = await withTaskGroup(of: (String, [StillMark]).self) { group in
+                for item in now {
+                    guard let frame = frames[item.still] else { continue }
+                    let url = library.frameURL(frame, of: id), section = draft.note.sections.first { $0.frameIDs.contains(frame.id) }
+                    group.addTask {
+                        (item.still, (try? await Annotator.marks(in: frame, at: url, of: section, asked: item.what, lines: lines, screen: screen, ai: ai, language: language)) ?? [])
+                    }
+                }
+                return await group.reduce(into: []) { $0.append($1) }
+            }
+            try Task.checkCancellation()
+            for (ref, marks) in found where !marks.isEmpty {
+                guard let n = draft.note.sections.firstIndex(where: { $0.frameIDs.contains { Placed.ref($0) == ref } }) else { continue }
+                draft.note.sections[n].marks = (draft.note.sections[n].marks ?? [:]).merging([ref: marks]) { $1 }
+            }
+            draft.toMark?.removeFirst(now.count)
+            checkpoint.draft = draft
+            try db.save(checkpoint, for: id)
+        }
+    }
+
+    /// For models that do better with little at a time: first what comes when, then one section after
+    /// the other from its own stretch of the recording. Every section is saved.
+    private func writeSections(_ id: String, _ duration: Double, _ draft: inout NoteDraft, checkpoint: inout Checkpoint, ai: AI) async throws {
+        let db = library.db, client = ai.client, limits = ai.limits, language = settings.noteLanguageName, directory = library.framesDirectory(id)
+        let lines = try db.lines(id), screen = try db.screen(id), frames = try db.frames(id).filter { !$0.isCaptured }
+        func said(_ start: Double, _ end: Double) -> [TranscriptLine] { lines.filter { $0.start >= start && ($0.start < end || end >= duration) } }
+        func written(_ start: Double, _ end: Double, from zero: Double) -> String {
+            said(start, end).map { "[\(Timecode.string($0.start - zero))] \($0.speaker): \($0.text)" }.joined(separator: "\n")
+        }
+        func shown(_ start: Double, _ end: Double, from zero: Double) -> String {
+            screen.filter { $0.end > start && $0.start < end }.listed(besides: said(start, end), limit: limits.screen, offset: zero)
+        }
+        /// An answer that makes no sense is asked for again.
+        func ask<T>(_ parts: [AIPart], _ schema: [String: Any], _ read: (String) -> T?) async throws -> T {
+            for attempt in 1... {
+                do {
+                    let raw = try await client.runJob(model: ai.model, parts: parts, schema: schema)
+                    #if DEBUG
+                    if ProcessInfo.processInfo.environment["OMNI_OUT"] != nil { print("RAW \(raw.count)", raw.prefix(1500), raw.count > 1500 ? "… " + raw.suffix(300) : "") }
+                    #endif
+                    guard let answer = read(raw) else { throw AIError(kind: .badOutput) }
+                    return answer
+                } catch let error as AIError where error.isRetryable && attempt < 3 { try Task.checkCancellation() }
+            }
+            throw AIError(kind: .badOutput)
+        }
+        func progress(_ until: Double) { report(id, L("整理笔记"), 0.76 + 0.13 * until / duration) }
+
+        progress(draft.until)
+        let judged = limits.seesPictures ? await Task.detached(priority: .userInitiated) { StillSelector.candidates(frames, screen: screen, speech: lines, directory: directory, from: 0) }.value : []
+        while draft.until < duration - 0.3 {
+            guard let item = library.item(id) else { throw CancellationError() }
+            try Task.checkCancellation()
+            if (draft.outline ?? []).isEmpty {
+                let start = draft.until, end = PartPlan.end(from: start, to: duration, length: limits.part, lines: lines), count = Prompts.sections(end - start, settings.length)
+                let speech = written(start, end, from: start), text = shown(start, end, from: start), known = item.kindIsManual ? item.kind : draft.kind
+                if speech.isEmpty && text.isEmpty {
+                    // Only the pictures say anything, and those are looked at section by section.
+                    if judged.isEmpty { draft.until = end; continue }
+                    let size = (end - start) / Double(count)
+                    draft.outline = (1...count).map { n in
+                        let from = start + Double(n - 1) * size
+                        return Stretch(start: from, end: n == count ? end : from + size, title: String(n))
+                    }
+                } else {
+                    let found = try await ask([.text(Prompts.outline(title: item.title, duration: end - start, kind: known, sections: count, before: draft.note.sections.map(\.title),
+                                                                     language: language, transcript: speech, screen: text)), .text(Prompts.reminder(language: language))],
+                                              Prompts.outlineSchema(sections: count)) { ModelOutput.outline($0, from: start, to: end).flatMap { $0.stretches.count * 2 >= count ? $0 : nil } }
+                    draft.outline = found.stretches
+                    if draft.kind == nil { draft.kind = found.kind }
+                    if draft.tags.isEmpty { draft.tags = Array(found.tags.prefix(4)) }
+                }
+                checkpoint.draft = draft
+                try db.save(checkpoint, for: id)
+            }
+            guard let outline = draft.outline, let now = outline.first else { break }
+            let stills = StillSelector.best(judged.filter { $0.frame.time >= now.start && ($0.frame.time < now.end || now.end >= duration) }, limit: Self.stillsPerSection)
+            let aliases = Dictionary(uniqueKeysWithValues: stills.enumerated().map { ("F\($0 + 1)", $1.frame) }), done = draft.note.sections
+            let kind: ContentKind = item.kindIsManual ? item.kind : draft.kind ?? .general
+            let before = done.last.map { "\($0.title)\n\($0.plainBody)" } ?? "", titles = done.map(\.title) + outline.map(\.title)
+            let task = Prompts.section(done.count + 1, of: titles, before: before, forms: done.suffix(2).map(\.form), transcript: written(now.start, now.end, from: 0),
+                                       screen: shown(now.start, now.end, from: 0), pictures: stills.count, language: language)
+            var parts: [AIPart] = [.text(Prompts.section(title: item.title, kind: kind, length: settings.length, language: language)), .text(task)]
+            for (n, still) in stills.enumerated() {
+                guard let image = MediaTools.thumbnail(directory.appendingPathComponent(still.frame.file), maxPixels: still.isDetailed ? 1600 : 1280), let data = MediaTools.jpeg(image, quality: 0.8) else { continue }
+                parts += [.text("F\(n + 1) at \(Timecode.string(still.frame.time))"), .image(data, still.isDetailed ? .ultraHigh : .high)]
+            }
+            parts.append(.text("END OF THE MATERIAL.\nNow write section \(done.count + 1), \"\(now.title)\", in \(language)."))
+            var section = try await ask(parts, Prompts.sectionSchema) { ModelOutput.section($0, frames: aliases, start: now.start) }
+            section.start = now.start
+            draft.note.sections.append(section)
+            if draft.cover == nil { draft.cover = section.frameIDs.first.flatMap { ref in frames.first { $0.id == ref }?.file } }
+            draft.outline = Array(outline.dropFirst())
+            draft.until = now.end
+            if draft.overviews.isEmpty { draft.overviews = [""] }
+            checkpoint.draft = draft
+            try db.save(checkpoint, for: id)
+            progress(draft.until)
+        }
+        draft.until = duration
+    }
+
+    /// As many as a small model still tells apart.
+    private static let stillsPerSection = 4
 
     // MARK: Choosing stills
 

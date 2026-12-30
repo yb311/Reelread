@@ -47,6 +47,7 @@ struct Tree: Codable, Equatable, Sendable {
         var out: [Tree] = []
         for run in RichText.runs(markdown) {
             var marks: [Mark] = []
+            if let comment = run.style.marker { marks.append(Mark(type: "marker", attrs: ["note": .string(comment)])) }
             if let link = run.style.link { marks.append(Mark(type: "link", attrs: ["href": .string(link)])) }
             if run.style.bold { marks.append(Mark(type: "bold")) }
             if run.style.italic { marks.append(Mark(type: "italic")) }
@@ -73,9 +74,10 @@ struct Tree: Codable, Equatable, Sendable {
     var markdown: String {
         RichText.markdown(children.map { node in
             func has(_ mark: String) -> Bool { node.marks?.contains { $0.type == mark } == true }
-            var link: String?
+            var link: String?, marker: String?
+            if let mark = node.marks?.first(where: { $0.type == "marker" }) { marker = if case .string(let note) = mark.attrs?["note"] { note } else { "" } }
             if case .string(let href) = node.marks?.first(where: { $0.type == "link" })?.attrs?["href"] { link = href }
-            return (node.words, .init(bold: has("bold"), italic: has("italic"), code: has("mono"), link: link))
+            return (node.words, .init(bold: has("bold"), italic: has("italic"), code: has("mono"), link: link, marker: marker))
         })
     }
 }
@@ -108,7 +110,7 @@ struct NoteTree {
     func section(_ section: NoteSection) -> Tree {
         // Notes by earlier versions, and pictures added by hand, have no place in the text.
         let left = section.unplaced
-        var stills = left.frameIDs.compactMap { still(Placed(ref: Placed.ref($0))) }
+        var stills = left.frameIDs.compactMap { still(Placed(ref: Placed.ref($0)), section.marks) }
         if !section.isLaidOut, stills.count > 2 { stills = [stills[0], Tree("row", nil, Array(stills.dropFirst()))] }
         let text = blocks(section.body, of: section), below = left.snippets.map(Self.snippet) + left.diagrams.map(Self.diagram)
         let all = section.isLaidOut ? text + stills + below : stills + text + below
@@ -145,14 +147,18 @@ struct NoteTree {
     private func object(_ placed: Placed, in section: NoteSection?) -> Tree? {
         if let diagram = section?.diagrams?.first(where: { $0.ref == placed.ref }) { return Self.diagram(diagram) }
         if let snippet = section?.snippets.first(where: { $0.ref == placed.ref }) { return Self.snippet(snippet) }
-        return still(placed)
+        return still(placed, section?.marks)
     }
 
-    func still(_ placed: Placed) -> Tree? {
+    func still(_ placed: Placed, _ marks: [String: [StillMark]]? = nil) -> Tree? {
         guard placed.isStill, let frame = frames[placed.ref] else { return nil }
         let (title, text) = placed.parts
         return Tree("still", ["id": .string(placed.ref), "time": .number(frame.time), "label": .string(screen(frame.time)), "side": .bool(placed.isSide)],
-                    [Tree("ptitle", nil, Tree.plain(title)), Tree("ptext", nil, Tree.plain(text))])
+                    [Tree("ptitle", nil, Tree.plain(title)), Tree("ptext", nil, Tree.plain(text))] + (marks?[placed.ref] ?? []).map(Self.mark))
+    }
+
+    static func mark(_ mark: StillMark) -> Tree {
+        Tree("pmark", ["kind": .string(mark.kind.rawValue), "x": .number(mark.x), "y": .number(mark.y), "w": .number(mark.w), "h": .number(mark.h)], Tree.plain(mark.text))
     }
 
     private static func snippet(_ snippet: Snippet) -> Tree {
@@ -226,6 +232,10 @@ struct NoteTree {
                 if !section.frameIDs.contains(frame) { section.frameIDs.append(frame) }
                 func words(_ part: String) -> String { (node.child(part)?.line ?? "").replacingOccurrences(of: "|", with: "｜") }
                 let title = words("ptitle"), text = words("ptext")
+                let marks = node.children.filter { $0.type == "pmark" }.map { mark in
+                    StillMark(kind: StillMark.Kind(rawValue: mark.string("kind") ?? "") ?? .box, x: mark.number("x") ?? 0, y: mark.number("y") ?? 0, w: mark.number("w") ?? 0, h: mark.number("h") ?? 0, text: mark.line)
+                }
+                if !marks.isEmpty { section.marks = (section.marks ?? [:]).merging([ref: marks]) { old, _ in old } }
                 return Placed(ref: ref, caption: title.isEmpty ? text : "\(title) | \(text)", isSide: node.bool("side"))
             case "snippet":
                 let snippet = Snippet(id: node.string("id") ?? UUID().uuidString, kind: .init(rawValue: node.string("kind") ?? "") ?? .code, detail: node.string("detail") ?? "", text: node.words)

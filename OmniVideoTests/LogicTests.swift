@@ -475,6 +475,27 @@ final class LogicTests: XCTestCase {
         XCTAssertEqual((Prompts.notesSchema["properties"] as? [String: Any])?.keys.sorted(), ["kind", "sections", "whole"], "the summary is written after the sections")
     }
 
+    func testADiagramIsOnlyShownWhereOneSaysMoreThanWords() throws {
+        func note(_ above: String, sections: Bool = true) throws -> Note {
+            let section = #"{"start":"0:01","title":"T","main":"M.","show":{"form":"none"}}"#
+            return try XCTUnwrap(ModelOutput.note(#"{"kind":"tutorial","sections":[\#(sections ? section : "")],"whole":{"above":"\#(above)","overview":"o","highlights":[{"text":"h","time":""}],"diagram":{"kind":"timeline","title":"D","items":[{"id":"1","label":"a","mark":"1"},{"id":"2","label":"b","mark":"2"}]}}}"#, frames: [:], duration: 60)).note
+        }
+        for bond in ["course", "causes", "contrast", "amounts"] {
+            XCTAssertEqual(try note(bond).diagrams?.count, 1, bond)
+            XCTAssertTrue(try note(bond).highlights.isEmpty, bond)
+            XCTAssertEqual(try note(bond, sections: false).highlights.count, 1, "long recordings keep their takeaways")
+        }
+        for bond in ["insights", "parts"] {
+            XCTAssertNil(try note(bond).diagrams, bond)
+            XCTAssertEqual(try note(bond).highlights.count, 1, bond)
+        }
+        XCTAssertNil(try note("little").diagrams)
+        XCTAssertTrue(try note("little").highlights.isEmpty)
+        let kinds = ((Prompts.diagramSchema["properties"] as? [String: Any])?["kind"] as? [String: Any])?["enum"] as? [String]
+        XCTAssertEqual(kinds?.contains("mindmap"), false)
+        XCTAssertTrue(Prompts.diagram(nil, material: "m", language: "English").contains("mindmap"), "the reader may still ask for one")
+    }
+
     func testLongTextContinuesBelowThePicture() {
         let sentence = "这是一句用来占地方的话，**重点**在这里，一共有三十个字左右吧。"
         let rows = NoteRow.rows("![](t1 side)\n" + String(repeating: sentence, count: 12), exists: { _ in true })

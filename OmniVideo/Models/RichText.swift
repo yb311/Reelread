@@ -2,22 +2,34 @@ import Foundation
 
 /// The marks inside a line of Markdown as pieces of text with a style, and back.
 enum RichText {
-    struct Style: Equatable { var bold = false, italic = false, code = false, link: String? }
+    struct Style: Equatable { var bold = false, italic = false, code = false, link: String?, marker: String? }
 
     static func runs(_ markdown: String) -> [(text: String, style: Style)] {
         let text = MarkdownText.inline(markdown)
         return text.runs.map { run in
             let intent = run.inlinePresentationIntent ?? []
             return (String(text[run.range].characters), Style(bold: intent.contains(.stronglyEmphasized), italic: intent.contains(.emphasized),
-                                                              code: intent.contains(.code), link: run.link?.absoluteString))
+                                                              code: intent.contains(.code), link: run.link?.absoluteString, marker: run[Marker.Key.self]))
         }
     }
 
     static func markdown(_ runs: [(text: String, style: Style)]) -> String {
         let plain = runs.map(\.text).joined()
-        let simple = write(runs, escaping: false)
+        let simple = join(runs, escaping: false)
         // Characters that would be taken for marks are only escaped where they are.
-        return String(MarkdownText.inline(simple).characters) == plain ? simple : write(runs, escaping: true)
+        return String(MarkdownText.inline(simple).characters) == plain ? simple : join(runs, escaping: true)
+    }
+
+    /// What is marked stands around everything else.
+    private static func join(_ runs: [(text: String, style: Style)], escaping: Bool) -> String {
+        var out = "", i = 0
+        while i < runs.count {
+            let marker = runs[i].style.marker, end = runs[i...].firstIndex { $0.style.marker != marker } ?? runs.count
+            let words = write(Array(runs[i..<end]), escaping: escaping)
+            out += marker.flatMap { words.isEmpty ? nil : Marker.written(words, $0) } ?? words
+            i = end
+        }
+        return out
     }
 
     private static func write(_ runs: [(text: String, style: Style)], escaping: Bool) -> String {

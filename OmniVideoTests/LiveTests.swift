@@ -20,6 +20,12 @@ final class LiveTests: XCTestCase {
             processor.notifies = false
             processor.redo(.notes, id)
             for _ in 0..<1200 where [.queued, .working].contains(library.item(id)!.status) { try await Task.sleep(for: .seconds(1)) }
+            let deck = CardDeck(document: VideoDocument(id: id, library: library), library: library)
+            if env["OMNI_CARDS"] == "1" { deck.make(ai: processor.ai(.notes), language: settings.noteLanguageName) }
+            while deck.isWriting { try await Task.sleep(for: .milliseconds(200)) }
+            XCTAssertNil(deck.error)
+            for card in deck.cards { print("CARD", card.time.map { Timecode.string($0) } ?? "-", card.question, "=>", card.answer.replacing("\n", with: " / ")) }
+            for (_, usage, day) in try library.db.usage(id) { print("COST", usage.model, usage.input, usage.output, usage.cost(on: day) ?? -1) }
         }
         let item = library.item(id)!
         XCTAssertEqual(item.status, .ready, item.error ?? "")
@@ -80,6 +86,21 @@ final class LiveTests: XCTestCase {
             try Exporter.pdf(library.item(item.id)!, note, frames, library).write(to: output.appendingPathComponent("notes.pdf"))
         }
         await WritingEngine.shared.stop()
+    }
+
+    /// Only the marks, on a copy of a library (TEST_RUNNER_OMNI_MARKS), with the service chosen for notes. This costs a little.
+    /// The key stays where it is: the app reads it as always, and macOS asks the user first.
+    func testMarksOnACopy() async throws {
+        guard let root = ProcessInfo.processInfo.environment["OMNI_MARKS"] else { throw XCTSkip("no library given") }
+        let library = try Library(root: URL(fileURLWithPath: root)), settings = AppSettings()
+        guard settings.apiKey != nil else { return XCTFail("no access to the key") }
+        let processor = Processor(library: library, settings: settings), ai = try XCTUnwrap(processor.ai(.notes)), id = library.items[0].id
+        print("MODEL", ai.model)
+        var draft = NoteDraft(), checkpoint = Checkpoint(), note = try XCTUnwrap(library.db.note(id))
+        for n in note.sections.indices { note.sections[n].marks = nil }
+        draft.note = note
+        try await processor.markStills(id, &draft, checkpoint: &checkpoint, ai: ai)
+        try library.db.save(draft.note, for: id)
     }
 
     /// Checks the engine on this Mac the way a custom service is checked, and asks it something.

@@ -49,6 +49,7 @@ struct LibraryView: View {
             IconButton(symbol: "bubble.left", title: L("向整个资料库提问"), isOn: model.showsLibraryAssistant) { model.showsLibraryAssistant.toggle() }
             Menu {
                 Button(L("导入并选择处理方式…")) { model.chooseFiles(asking: true) }
+                Section(L("录制")) { RecordMenu(recorder: model.recorder) }
             } label: { Label(L("导入"), systemImage: "plus") } primaryAction: { model.chooseFiles() }
                 .flatMenu(.main, height: 38).help(L("导入视频或音频"))
         }
@@ -95,6 +96,8 @@ struct WelcomeView: View {
                 .contentShape(.rect)
             }
             .buttonStyle(.plain)
+            Menu { RecordMenu(recorder: model.recorder) } label: { Label(L("或者直接录制会议、网课或口述"), systemImage: "record.circle") }.flatMenu()
+            RecordPanel().frame(width: 260)
             if !processor.isSetUp { SetupNotice().frame(width: 460) }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity).padding(30)

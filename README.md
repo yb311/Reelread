@@ -27,6 +27,18 @@ Build a release:
 xcodebuild -project OmniVideo.xcodeproj -scheme OmniVideo -configuration Release -destination 'generic/platform=macOS' -derivedDataPath build/release build
 ```
 
+## Releases and updates
+
+Every push to `main` that changes the app makes a release (`.github/workflows/mac.yml`): GitHub tests it, builds it,
+signs it, has Apple check it and publishes it as version 0.1.<number of the run> under
+[Releases](https://github.com/yb311/OmniVideo-AI/releases).
+Copies in use look there every six hours (`Support/Updater.swift`, with [Sparkle](https://sparkle-project.org)), fetch a new
+version quietly and change to it when they quit. They only accept what is signed with the update key.
+
+The keys are set up once, in Terminal, with `Scripts/setup-release.sh`. Run it again when the certificate has expired
+or a password has changed. Until then, a push is only tested. `Scripts/release.sh` also builds by hand; copies
+built straight from Xcode have no update key and never update themselves.
+
 `LiveTests` export a copy of a real library, or have its notes written again by the real model, which
 costs money. They only run when `TEST_RUNNER_OMNI_COPY` (and `TEST_RUNNER_OMNI_REDO=1`) is set.
 `testOnThisMac` works through a recording with the models on this Mac, which is free but takes minutes;
@@ -99,8 +111,9 @@ accepts only files with the checksum in `ModelFiles.swift`, which `Scripts/list-
    The model then says what kind of recording it is (general, lecture, tutorial or conversation). For each
    section it first notes the aim and the facts it rests on. A section makes one point and has at
    most one thing that shows it: a picture beside the text, a row of pictures, a table, a quote, a box. The app turns them into Markdown
-   that can be edited (`ModelOutput.compose`, `NoteBlocks.swift`), draws and exports it. The model also decides whether a
-   diagram helps and of which kind (mind map, timeline, flow, comparison, bars). Diagrams come back as
+   that can be edited (`ModelOutput.compose`, `NoteBlocks.swift`), draws and exports it. The model also names what
+   holds the recording together. Only a course of events, causes, a contrast or amounts get a diagram (timeline, flow,
+   comparison, bars); a tour or separate insights get takeaways instead. Diagrams come back as
    data and are drawn by the app, so they can be edited and exported. Overview, takeaways and the main
    diagram are written after the sections, from the same facts. `PDFText` corrects the
    PDFs macOS makes, whose Chinese could otherwise not be searched or copied.
@@ -120,6 +133,11 @@ are written part by part, each with its own stills, and then brought together un
 and diagram. Listening without subtitles and watching closely work the same way, because Gemini
 takes at most 9.5 hours of sound and files of 2 GB at once. There is no fixed limit on length.
 
+Small models (this Mac, Ollama, LM Studio and the like) lose the thread in so much at once. They first only
+divide a part into sections (`Prompts.outline`), and then write one section after the other from nothing but
+its own stretch of words, screen text and stills (`Processor.writeSections`). Every prompt for them ends with an
+example of the answer: without one they do not know where a title ends and go on for thousands of words.
+
 Each finished step is saved, for long recordings also each part, so pausing, quitting or losing the connection never starts over.
 
 ## Editing
@@ -128,6 +146,11 @@ The notes are one document, edited where it stands: a click puts the cursor into
 or box of a diagram. Return and Tab add lines, rows and items. "/" on an empty line, the plus beside a block or
 a right click insert text, tables and diagrams at that place; blocks are moved by dragging their handle or with its menu.
 
+Any words can be marked with the highlighter and given a comment. In the text this is
+`^[words](marker: 'comment')` (`Models/Marks.swift`). Frames and arrows in a still are kept beside the text as
+`NoteSection.marks`, in shares of the picture, so the still itself never changes; the AI places them in new notes where what the text is about is hard to find (not with the small models on this Mac, and it can be turned off; `Processing/Annotator.swift`) and when asked,
+and they can be dragged, resized, renamed and removed. Every export carries both.
+
 The editor is a [ProseMirror](https://prosemirror.net) page in `Editor/`, bundled with the app and shown in a
 `WKWebView`. It has no access to the network. `NoteEditor` connects it to the app and `NoteTree` turns the notes
 into its document and back; parts that were not edited are kept as written. After a change in `Editor/src`:
@@ -135,6 +158,18 @@ into its document and back; parts that were not edited are kept as written. Afte
 ```bash
 cd Editor && npm ci && npm run build
 ```
+
+## Around the notes
+
+- **Cards** (`Store/Cards.swift`): questions made from the notes or written by hand, each with the moment that answers it.
+- **Recording** (`Processing/Recorder.swift`): a window or the screen with its sound, sound alone, or the microphone.
+  macOS shows its own picker for what is recorded. The file is written in pieces of five seconds, so little is lost if
+  the app is cut off; at the end both sides are mixed into one track and the recording goes to the queue. Files are in `~/Movies/Reelread`.
+- **Costs** (`Processing/Usage.swift`): every request notes what it used, with the video it was for. Prices are the ones
+  published on 29 December 2026 and have to be updated by hand in `Price`. Estimates leave out translation.
+- **Backup** (`Store/Backup.swift`): off until it is turned on. Once a day a copy of the database and any new stills go to
+  `Reelread` in iCloud Drive; the last 7 are kept, and stills they share only once. A restored copy takes the place of the library at the
+  next start, and the one before stays beside it. The video files are not included.
 
 | Folder | Contents |
 | --- | --- |
@@ -167,7 +202,7 @@ cd Editor && npm ci && npm run build
 
 Debug builds read these variables, which release builds do not contain:
 
-- `OMNI_LIBRARY`: folder for a throwaway library
+- `OMNI_LIBRARY`: folder for a throwaway library; backups then go to `backups` beside it
 - `OMNI_API_KEY`: key to use instead of the keychain; empty means none
 - `OMNI_API_BASE`: address of a stand-in for Gemini and OpenAI
 - `OMNI_MODELS`: folder of models that are already there

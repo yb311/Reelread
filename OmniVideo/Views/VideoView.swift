@@ -1,13 +1,14 @@
 import SwiftUI
 
 enum VideoTab: String, CaseIterable, Identifiable {
-    case notes, transcript, stills, ask
+    case notes, transcript, stills, review, ask
     var id: String { rawValue }
     var title: String {
         switch self {
         case .notes: L("笔记")
         case .transcript: L("字幕")
         case .stills: L("画面")
+        case .review: L("复习")
         case .ask: L("提问")
         }
     }
@@ -22,6 +23,7 @@ struct VideoView: View {
     @State private var document: VideoDocument
     @State private var editor: NoteEditor
     @State private var assistant: Assistant
+    @State private var deck: CardDeck
     @State private var player = PlayerController()
     @State private var tab = VideoTab.notes
     @State private var activeLine: String?
@@ -42,6 +44,7 @@ struct VideoView: View {
         let document = VideoDocument(id: id, library: model.library)
         _document = State(initialValue: document)
         _editor = State(wrappedValue: NoteEditor(document: document, library: model.library))
+        _deck = State(wrappedValue: CardDeck(document: document, library: model.library))
         let processor = model.processor
         _assistant = State(initialValue: Assistant(scope: id, library: model.library, settings: model.settings) { processor.ai(.questions) })
         if document.note == nil {
@@ -148,6 +151,7 @@ struct VideoView: View {
                         tab = .ask
                     }
                 case .stills: StillsPane(item: item, document: document, seek: seek)
+                case .review: CardsPane(item: item, deck: deck, time: { player.time }, seek: seek)
                 case .ask: AssistantView(assistant: assistant, items: [item], onSeek: { _, time in seek(time) })
                 }
             }
@@ -155,7 +159,7 @@ struct VideoView: View {
         }
         // Always at hand, wherever one is reading.
         .overlay(alignment: .bottom) {
-            if tab != .ask, document.selection.isEmpty, item.status == .ready { AskField(assistant: assistant, items: [item], prompt: L("问这个视频…")) { tab = .ask } }
+            if tab != .ask, tab != .review, document.selection.isEmpty, item.status == .ready { AskField(assistant: assistant, items: [item], prompt: L("问这个视频…")) { tab = .ask } }
         }
         .sheetSurface()
     }
@@ -198,6 +202,7 @@ struct VideoView: View {
             Menu {
                 Button(L("重命名…")) { newTitle = item.title; isRenaming = true }
                 ItemMenu(item: item)
+                if let cost = try? library.db.usage(id).compactMap({ $0.usage.cost(on: $0.day) }), !cost.isEmpty { Divider(); Text(L("这个视频已花约 %@", Price.text(cost.reduce(0, +)))) }
             } label: { Image(systemName: "ellipsis").font(.system(size: 15, weight: .medium)) }
                 .flatMenu(isSquare: true).help(L("更多")).accessibilityLabel(L("更多"))
             Button { model.export = .init(ids: [id]) } label: { Label(L("导出"), systemImage: "square.and.arrow.up") }.buttonStyle(.main).help(L("导出…"))

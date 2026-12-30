@@ -45,6 +45,12 @@ final class VideoDocument {
 
     func frame(_ id: String) -> Frame? { frames.first { $0.id == id } }
 
+    /// What is pointed out in a still, wherever it is in the notes.
+    func marks(of frame: Frame) -> [StillMark] {
+        let ref = Placed.ref(frame.id)
+        return note?.sections.lazy.compactMap { $0.marks?[ref] }.first ?? []
+    }
+
     func screenText(at time: Double) -> String { screen.showing(at: time).map(\.text).joined(separator: "\n") }
 
     func frame(near time: Double) -> Frame? { frames.showing(at: time) }
@@ -67,16 +73,16 @@ final class VideoDocument {
             if oldLines != lines { try library.db.replaceLines(lines, for: id) }
             if oldNote != note, let note { try library.db.save(note, for: id) }
         }
-        if let note { library.update(id) { $0.overview = note.overview } }
+        if let note { library.update(id) { $0.overview = Marker.plain(note.overview, comments: false) } }
     }
 
     // MARK: Material for the AI
 
+    var meter: Meter { Meter(item: id, db: library.db) }
+
     /// What is said and shown in a part of the video.
     func material(_ start: Double, _ end: Double, limit: Int) -> String {
-        let speech = lines.filter { $0.end > start && $0.start < end }.map { ($0.start, "\($0.speaker): \($0.text)") }
-        let screen = self.screen.filter { $0.end > start && $0.start < end }.map { ($0.start, "(on screen) " + $0.text) }
-        return String((speech + screen).sorted { $0.0 < $1.0 }.map { "[\(Timecode.string($0.0))] \($0.1)" }.joined(separator: "\n").prefix(limit))
+        Annotator.material(lines, screen, start, end, limit: limit)
     }
 
     // MARK: Diagrams
@@ -136,7 +142,7 @@ final class VideoDocument {
             let body = place.map { [$0.before, Prompts.diagramPlace, $0.after].map { NoteSection.plain($0).trimmingCharacters(in: .newlines) }.joined(separator: "\n\n") } ?? part.plainBody
             text = "NOTES\n\(part.title)\n\(body)\n\nRECORDING\n" + material(part.start, end, limit: min(60_000, ai.limits.material))
         } else {
-            text = "NOTES\n\(note.overview)\n" + note.sections.map { "[\(Timecode.string($0.start))] \($0.title)\n\($0.plainBody)" }.joined(separator: "\n")
+            text = "NOTES\n\(Marker.plain(note.overview))\n" + note.sections.map { "[\(Timecode.string($0.start))] \($0.title)\n\($0.plainBody)" }.joined(separator: "\n")
             // Only the beginning of a long recording would fit, which would tilt the diagram towards it.
             let recording = material(0, .infinity, limit: .max)
             if recording.utf8.count <= ai.limits.material { text += "\n\nRECORDING\n" + recording }
@@ -147,7 +153,7 @@ final class VideoDocument {
         drawingErrors[key] = nil
         Task {
             do {
-                let raw = try await ai.client.generate(model: ai.model, system: nil, messages: [ChatMessage(fromUser: true, text: prompt)])
+                let raw = try await Meter.$current.withValue(meter) { try await ai.client.generate(model: ai.model, system: nil, messages: [ChatMessage(fromUser: true, text: prompt)]) }
                 if let diagram = ModelOutput.diagram(ModelOutput.json(raw), duration: duration) {
                     add(diagram, to: section, at: place)
                     drawingPlaces[key] = nil

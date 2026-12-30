@@ -36,7 +36,7 @@ struct NotesPane: View {
             .onChange(of: item.status) { editor.actions = actions }
             .onChange(of: jump) { editor.setActive(activeSection, scrolls: true) }
             .onChange(of: activeSection) { _, id in editor.setActive(id, scrolls: follows) }
-            .overlay { if let zoomed { Zoomed(url: library.frameURL(zoomed, of: item.id)) { self.zoomed = nil } } }
+            .overlay { if let zoomed { Zoomed(url: library.frameURL(zoomed, of: item.id), marks: document.marks(of: zoomed)) { self.zoomed = nil } } }
         } else {
             PendingView(item: item, title: item.mode == .transcriptOnly ? L("没有生成笔记") : L("还没有笔记"), action: L("生成笔记")) { processor.redo(.notes, item.id) }
         }
@@ -59,6 +59,7 @@ struct NotesPane: View {
         if item.hasVideo, item.hasMedia, item.status == .ready { actions.watch = { [model, item] in model.watch = .init(item: item.id, section: $0) } }
         actions.draw = { [document, processor, settings] in document.draw($0, for: $1, at: $2, ai: processor.ai(.notes), settings: settings) }
         actions.rewrite = { [weak editor, processor, settings] in editor?.rewrite($0, $1, ai: processor.ai(.notes), language: settings.noteLanguageName) }
+        actions.annotate = { [weak editor, processor, settings] in editor?.annotate($0, in: $1, ai: processor.ai(.notes), language: settings.noteLanguageName) }
         actions.addTag = { [library, item] tag in library.update(item.id) { if !$0.tags.contains(tag) { $0.tags.append(tag) } } }
         actions.removeTag = { [library, item] tag in library.update(item.id) { $0.tags.removeAll { $0 == tag } } }
         return actions
@@ -81,11 +82,16 @@ private struct EditorView: NSViewRepresentable {
 
 struct Zoomed: View {
     let url: URL
+    var marks: [StillMark] = []
     let close: () -> Void
     var body: some View {
         ZStack {
             Rectangle().fill(.black.opacity(0.82))
-            if let image = NSImage(contentsOf: url) { Image(nsImage: image).resizable().scaledToFit().padding(18) }
+            VStack(spacing: 12) {
+                if let image = MediaTools.thumbnail(url, maxPixels: 4000) { Image(decorative: MarkedStill.draw(marks, on: image), scale: 1).resizable().scaledToFit() }
+                if marks.contains(where: { !$0.text.isEmpty }) { FlowLayout(spacing: 16) { MarkLegend(marks: marks, size: 14, ink: .white) } }
+            }
+            .padding(18)
         }
         .onTapGesture(perform: close)
         .background { Button("", action: close).keyboardShortcut(.cancelAction).opacity(0) }

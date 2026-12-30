@@ -82,6 +82,7 @@ struct OpenAIClient: AIClient {
             if let delete = try? request(path, method: "DELETE", timeout: 20) {
                 Task.detached { _ = try? await transport.send(delete, attempts: 1) }
             }
+            meter(job, model: nil)
             if status == "completed" || status == "incomplete" {
                 let text = Self.outputText(job)
                 guard !text.isEmpty else { throw AIError(kind: .blocked, provider: transport.provider) }
@@ -95,6 +96,14 @@ struct OpenAIClient: AIClient {
         let path = path(id.hasSuffix(Self.listMark) ? String(id.dropLast(Self.listMark.count)) : id)
         if let cancel = try? request(path + "/cancel", method: "POST", timeout: 15) { _ = try? await transport.send(cancel, attempts: 1) }
         if let delete = try? request(path, method: "DELETE", timeout: 15) { _ = try? await transport.send(delete, attempts: 1) }
+    }
+
+    /// The answer names the exact version of a model, such as "gpt-6.2-sol-2026-11-03".
+    private func meter(_ answer: [String: Any], model: String?) {
+        guard let used = answer["usage"] as? [String: Any] else { return }
+        let name = model ?? answer["model"] as? String ?? ""
+        Meter.add(Usage(provider: transport.provider, model: OpenAIModel.allCases.first { name.hasPrefix($0.rawValue) }?.rawValue ?? name, input: (used["input_tokens"] as? NSNumber)?.intValue ?? 0,
+                        cached: ((used["input_tokens_details"] as? [String: Any])?["cached_tokens"] as? NSNumber)?.intValue ?? 0, output: (used["output_tokens"] as? NSNumber)?.intValue ?? 0))
     }
 
     static func outputText(_ response: [String: Any]) -> String {
@@ -113,7 +122,9 @@ struct OpenAIClient: AIClient {
         ]
         if let system { body["instructions"] = system }
         let (data, _) = try await transport.send(request("/v1/responses", method: "POST", json: body, timeout: 600), attempts: 3)
-        let text = Self.outputText(try transport.object(data))
+        let answer = try transport.object(data)
+        meter(answer, model: model)
+        let text = Self.outputText(answer)
         guard !text.isEmpty else { throw AIError(kind: .blocked, provider: transport.provider) }
         return text
     }

@@ -15,6 +15,8 @@ enum Theme {
     static let signal = dynamic(0xC93614, 0xFF7A50)
     static let good = dynamic(0x1B7F5C, 0x4CC38A)
     static let bad = dynamic(0xB3261E, 0xFF8A80)
+    /// The highlighter, on text and on stills.
+    static let marker = dynamic(0xFFE98A, 0x5E4E10)
     /// Lie on the canvas as well as on a sheet.
     static let soft = dynamic(0x101A20, 0xFFFFFF, alpha: (0.065, 0.075))
     static let softer = dynamic(0x101A20, 0xFFFFFF, alpha: (0.12, 0.15))
@@ -436,6 +438,13 @@ struct MarkdownText: View {
     static func width(_ c: Character) -> Double { c == "*" ? 0 : c.isASCII ? 0.52 : 1 }
 
     static func inline(_ text: String) -> AttributedString {
+        if text.contains("^["), case let pieces = Marker.pieces(text), pieces.contains(where: { $0.comment != nil }) {
+            return pieces.reduce(into: AttributedString()) { out, piece in
+                var part = inline(piece.text)
+                if let comment = piece.comment { part[Marker.Key.self] = comment }
+                out += part
+            }
+        }
         func parse(_ text: String) -> AttributedString {
             (try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(text)
         }
@@ -453,6 +462,21 @@ struct MarkdownText: View {
         return out + parse(String(rest))
     }
 
+    /// To be read, with what the user marked and wrote about it.
+    static func shown(_ text: String) -> AttributedString {
+        var out = inline(text)
+        guard text.contains("^[") else { return out }
+        for (comment, range) in out.runs[Marker.Key.self].reversed() {
+            guard let comment else { continue }
+            out[range].backgroundColor = Theme.marker
+            if !comment.isEmpty {
+                var note = AttributedString("〔\(comment)〕")
+                note.foregroundColor = Theme.muted
+                out.insert(note, at: range.upperBound)
+            }
+        }
+        return out
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: size * 0.55) {

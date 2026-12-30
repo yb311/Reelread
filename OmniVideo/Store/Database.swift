@@ -24,6 +24,7 @@ final class Database: @unchecked Sendable {
             sqlite3_column_type(statement, i) == SQLITE_NULL ? nil : string(i)
         }
         func double(_ i: Int32) -> Double { sqlite3_column_double(statement, i) }
+        func optionalDouble(_ i: Int32) -> Double? { sqlite3_column_type(statement, i) == SQLITE_NULL ? nil : double(i) }
         func int(_ i: Int32) -> Int64 { sqlite3_column_int64(statement, i) }
         func data(_ i: Int32) -> Data? {
             guard let bytes = sqlite3_column_blob(statement, i) else { return nil }
@@ -43,6 +44,9 @@ final class Database: @unchecked Sendable {
     }
 
     deinit { sqlite3_close(handle) }
+
+    /// Its files can be moved from here on.
+    func close() { lock.withLock { sqlite3_close(handle); handle = nil } }
 
     private func failure() -> DatabaseError {
         DatabaseError(message: handle.map { String(cString: sqlite3_errmsg($0)) } ?? L("无法打开"))
@@ -100,7 +104,30 @@ final class Database: @unchecked Sendable {
         if version < 1 { try createTables() }
         if version < 2 { try upgradeToTranslations(url, version) }
         if version < 3 { try addScreen() }
-        guard version < 4 else { return }
+        if version < 5 { try addCardsAndUsage(version) }
+    }
+
+    private func addCardsAndUsage(_ version: Int64) throws {
+        if version < 4 { try addTextProgress() }
+        try transaction {
+            for sql in [
+                """
+                CREATE TABLE cards (id TEXT PRIMARY KEY, item_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+                  position INTEGER NOT NULL, question TEXT NOT NULL, answer TEXT NOT NULL, time REAL, known INTEGER NOT NULL)
+                """,
+                "CREATE INDEX cards_item ON cards(item_id, position)",
+                // Stays when a video is removed: what it cost was still spent.
+                """
+                CREATE TABLE usage (id INTEGER PRIMARY KEY, item TEXT NOT NULL, provider TEXT NOT NULL, model TEXT NOT NULL, input INTEGER NOT NULL,
+                  cached INTEGER NOT NULL, output INTEGER NOT NULL, seconds REAL NOT NULL, day REAL NOT NULL)
+                """,
+                "CREATE INDEX usage_item ON usage(item)",
+                "PRAGMA user_version = 5",
+            ] { try run(sql) }
+        }
+    }
+
+    private func addTextProgress() throws {
         try transaction {
             for sql in [
                 // How far the text in the picture has been read, in seconds.
@@ -430,11 +457,11 @@ extension Database {
         do {
             try run("INSERT INTO notes VALUES (?,?) ON CONFLICT(item_id) DO UPDATE SET json = excluded.json",
                     [.text(itemID), .blob(json)])
-            var entries: [(Double, String)] = [(0, note.overview)]
-            entries += note.highlights.map { ($0.time ?? 0, $0.text) }
+            var entries: [(Double, String)] = [(0, Marker.plain(note.overview))]
+            entries += note.highlights.map { ($0.time ?? 0, Marker.plain($0.text)) }
             entries += note.actions.map { ($0.time ?? 0, $0.text) }
             entries += note.sections.map { s in
-                (s.start, ([s.title, s.plainBody] + s.snippets.map(\.text)).joined(separator: "\n"))
+                (s.start, ([s.title, s.plainBody] + s.snippets.map(\.text) + (s.marks ?? [:]).values.flatMap { $0.map(\.text) }).joined(separator: "\n"))
             }
             try index(itemID, .note, entries.filter { !$0.1.isEmpty })
         }
@@ -453,6 +480,44 @@ extension Database {
     }
 
     func clearChat(_ scope: String) throws { try run("DELETE FROM chat WHERE scope = ?", [.text(scope)]) }
+
+    // MARK: Cards
+
+    func cards(_ itemID: String) throws -> [Card] {
+        try query("SELECT id, question, answer, time, known FROM cards WHERE item_id = ? ORDER BY position", [.text(itemID)]) {
+            Card(id: $0.string(0), question: $0.string(1), answer: $0.string(2), time: $0.optionalDouble(3), isKnown: $0.int(4) != 0)
+        }
+    }
+
+    func replaceCards(_ cards: [Card], for itemID: String) throws {
+        try transaction {
+            try run("DELETE FROM cards WHERE item_id = ?", [.text(itemID)])
+            for (n, card) in cards.enumerated() {
+                try run("INSERT INTO cards VALUES (?,?,?,?,?,?,?)", [.text(card.id), .text(itemID), .int(Int64(n)), .text(card.question), .text(card.answer),
+                                                                    card.time.map(Value.real) ?? .null, .int(card.isKnown ? 1 : 0)])
+            }
+        }
+    }
+
+    // MARK: Costs
+
+    func add(_ usage: Usage, for item: String, on day: Date = .now) throws {
+        try run("INSERT INTO usage (item, provider, model, input, cached, output, seconds, day) VALUES (?,?,?,?,?,?,?,?)",
+                [.text(item), .text(usage.provider), .text(usage.model), .int(Int64(usage.input)), .int(Int64(usage.cached)), .int(Int64(usage.output)), .real(usage.seconds), .real(day.timeIntervalSince1970)])
+    }
+
+    /// Everything there is, or what one video took.
+    func usage(_ item: String? = nil) throws -> [(item: String, usage: Usage, day: Date)] {
+        try query("SELECT item, provider, model, input, cached, output, seconds, day FROM usage" + (item == nil ? "" : " WHERE item = ?") + " ORDER BY id", item.map { [.text($0)] } ?? []) {
+            ($0.string(0), Usage(provider: $0.string(1), model: $0.string(2), input: Int($0.int(3)), cached: Int($0.int(4)), output: Int($0.int(5)), seconds: $0.double(6)), Date(timeIntervalSince1970: $0.double(7)))
+        }
+    }
+
+    /// Every picture that belongs to a video.
+    func pictures() throws -> [(item: String, file: String)] { try query("SELECT item_id, file FROM frames") { ($0.string(0), $0.string(1)) } }
+
+    /// A copy that is complete in itself, also while the library is in use.
+    func copy(to url: URL) throws { try run("VACUUM INTO ?", [.text(url.path)]) }
 
     // MARK: Search
 

@@ -139,6 +139,22 @@ struct NoteSection: Codable, Hashable, Identifiable, Sendable {
     var snippets: [Snippet] = []
     /// Optional, because notes written by earlier versions do not have it.
     var diagrams: [Diagram]?
+    /// What is pointed out in the stills, by their name in the text.
+    var marks: [String: [StillMark]]?
+
+    /// How the section shows its point, as in `Prompts`.
+    var form: String {
+        for block in MarkdownText.blocks(body) {
+            switch block {
+            case .table: return "table"
+            case .quote: return "quote"
+            case .callout: return "box"
+            case .placed(let list): return list.count > 1 ? "row" : list[0].isSide ? "beside" : "large"
+            default: continue
+            }
+        }
+        return "none"
+    }
 
     /// Where a section begins, judging by its stills. A still closes its scene, so the section
     /// starts with the still before.
@@ -212,8 +228,25 @@ struct NoteDraft: Codable, Hashable, Sendable {
     var cover: String?
     /// What each part is about.
     var overviews: [String] = []
+    /// What is still to be written, for models that write one section at a time.
+    var outline: [Stretch]?
+    /// What is still to be pointed out in the stills. Nil until it has been chosen.
+    var toMark: [Pointed]?
     /// Everything so far, with times of the whole recording.
     var note = Note(overview: "", highlights: [], actions: [], sections: [])
+}
+
+/// Something to be marked in a still of the notes.
+struct Pointed: Codable, Hashable, Sendable {
+    var still: String
+    var what: String
+}
+
+/// One section to be written, and the part of the recording it is about.
+struct Stretch: Codable, Hashable, Sendable {
+    var start: Double
+    var end: Double
+    var title: String
 }
 
 extension Note {

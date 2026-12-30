@@ -589,6 +589,8 @@ final class PipelineTests: XCTestCase {
         return video
     }
 
+    private var pointsOut = false, marksFail = false, markRequests: [String] = []
+
     /// Behaves like Gemini: upload, jobs that take two polls, then results.
     private func answer(polls: Int = 2, failFirst: Bool = false) {
         var asked: [String: Int] = [:], jobs = 0, failed = false
@@ -606,7 +608,8 @@ final class PipelineTests: XCTestCase {
                 if text.contains("ONLY WHAT IS IN THE RECORDING") { self.notesRequest = text; self.notesRequests.append(text) }
                 if text.contains("You are the picture editor") { self.stillsRequest = text }
                 if text.contains("Watch this clip closely") { self.watchRequest = text }
-                return (200, [:], ["id": (text.contains("You are the picture editor") ? "p" : text.contains("ABOUT EACH PART") ? "c" : text.contains("Watch this clip closely") ? "w" : text.contains("Transcribe this audio") ? "t" : text.contains("Translate these subtitles") ? "x" : "n") + "\(jobs)"])
+                if text.contains("Point out in the picture") { self.markRequests.append(text) }
+                return (200, [:], ["id": (text.contains("How do they find what the text is about") ? "o" : text.contains("Point out in the picture") ? "m" : text.contains("You are the picture editor") ? "p" : text.contains("ABOUT EACH PART") ? "c" : text.contains("Watch this clip closely") ? "w" : text.contains("Transcribe this audio") ? "t" : text.contains("Translate these subtitles") ? "x" : "n") + "\(jobs)"])
             }
             if path.hasPrefix("/v1beta/interactions/"), request.httpMethod == "GET" {
                 let id = request.url!.lastPathComponent
@@ -618,6 +621,9 @@ final class PipelineTests: XCTestCase {
                     : id.hasPrefix("c") ? #"{"overview":"All of it","tags":["all"],"highlights":[{"text":"Late","time":"2:03:04"}],"mindmap":{"kind":"mindmap","title":"","items":[]}}"#
                     : id.hasPrefix("w") ? #"{"sections":[{"start":"0:01","title":"Turn it","body":"- Turn left\n\n![Now](P1)\n![](P2)","pictures":["0:02"]}]}"#
                     : id.hasPrefix("x") ? #"[{"n":1,"text":"第一"},{"n":2,"text":"第二"}]"#
+                    : id.hasPrefix("o") ? #"{"marks":[{"a_id":"C1","b_see":"the word Alpha","c_around":"","d_find":"hard"},{"a_id":"C2","b_see":"not worth it","c_around":"","d_find":"at once"}]}"#
+                    : id.hasPrefix("m") ? (self.marksFail ? "no" : #"{"marks":[{"a_what":"","b_kind":"box","box_2d":[100,200,500,600],"e_text":"The title"}]}"#)
+                    : id.hasPrefix("n") && self.pointsOut ? #"{"kind":"lecture","whole":{"overview":"About","tags":["demo"]},"sections":[{"start":"0:00","title":"Alpha","main":"b","show":{"form":"row","pictures":[{"id":"F1","caption":"One"},{"id":"F2","caption":"Two"}],"text":""}}]}"#
                     : id.hasPrefix("t")
                     ? #"[{"start":"0:01","speaker":"Ann","text":"First"},{"start":"0:05","speaker":"Ann","text":"Second"}]"#
                     : #"{"kind":"lecture","overview":"About","tags":["demo"],"cover":"F2","diagram":{"kind":"timeline","title":"Course","items":[{"id":"1","label":"First","mark":"1803"},{"id":"2","label":"Then","mark":"1819"},{"id":"3","label":"Last","mark":"1845"}]},"highlights":[],"actions":[],"sections":[{"start":"0:00","title":"Alpha","body":"b\n\n![Look](F1)\n\n| x | y |\n|---|---|\n| 1 | 2 |\n\n![](D1)","snippets":[],"diagrams":[{"kind":"bars","title":"Bars","items":[{"id":"1","label":"A","mark":"3"},{"id":"2","label":"B","mark":"5"}]}]}]}"#
@@ -645,7 +651,7 @@ final class PipelineTests: XCTestCase {
         XCTAssertEqual(item.coverFrame, try library.db.frames(id).last?.file)
         XCTAssertEqual(try library.db.lines(id).map(\.text), ["First", "Second"])
         XCTAssertEqual(try library.db.note(id)?.sections.first?.frameIDs, [try library.db.frames(id)[0].id])
-        XCTAssertEqual(FakeGemini.log.filter { $0 == "POST /v1beta/interactions" }.count, 4, "transcript (retried once after an empty answer), notes, translation")
+        XCTAssertEqual(FakeGemini.log.filter { $0 == "POST /v1beta/interactions" }.count, 6, "transcript (retried once after an empty answer), notes, choosing what to mark, marking it, translation")
         XCTAssertTrue(notesRequest.contains("Alpha") && notesRequest.contains("ON SCREEN"), "the AI gets the text in the picture")
         XCTAssertEqual(try library.db.screen(id).map(\.text), ["Alpha", "Beta"])
         XCTAssertEqual(try library.db.lines(id).map(\.translation), ["第一", "第二"])
@@ -658,7 +664,7 @@ final class PipelineTests: XCTestCase {
         let out = folder.appendingPathComponent("out")
         try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
         let files = try Exporter.export(item, Set(ExportOutput.allCases), speakers: true, from: library, to: out)
-        XCTAssertEqual(files.map(\.lastPathComponent).sorted(), ["课程.json", "课程.md", "课程.pdf", "课程.srt", "课程.txt", "课程.vtt"].sorted())
+        XCTAssertEqual(files.map(\.lastPathComponent).sorted(), ["课程.docx", "课程.json", "课程.md", "课程.pdf", "课程.srt", "课程.txt", "课程.vtt"].sorted())
         XCTAssertTrue(try FileManager.default.fileExists(atPath: out.appendingPathComponent("课程 images/\(library.db.frames(id)[0].file)").path))
         XCTAssertTrue(try String(contentsOf: out.appendingPathComponent("课程.md"), encoding: .utf8).contains("](%E8%AF%BE%E7%A8%8B%20images/\(library.db.frames(id)[0].file))"))
         XCTAssertGreaterThan(try Data(contentsOf: out.appendingPathComponent("课程.pdf")).count, 2000)
@@ -667,6 +673,53 @@ final class PipelineTests: XCTestCase {
         XCTAssertFalse(markdown.contains("](D1)") || markdown.contains("](diagram:"), "placed diagrams are written out")
         let again = try Exporter.export(item, [.text], speakers: true, from: library, to: out)
         XCTAssertEqual(again.first?.lastPathComponent, "课程 2.txt")
+    }
+
+    /// The stills are compared; only the chosen ones are looked at again.
+    func testStillsAreMarkedWhileTheNotesAreWritten() async throws {
+        (pointsOut, markRequests) = (true, [])
+        answer()
+        let library = try Library(root: folder.appendingPathComponent("lib"))
+        let processor = Processor(library: library, settings: settings(key: "test-key")) { _ in FakeGemini.client() }
+        processor.notifies = false
+        let id = library.add(try await makeVideo(), mode: .both, folder: nil)
+        processor.kick()
+        try await wait { ![.queued, .working].contains(library.item(id)!.status) }
+        XCTAssertEqual(library.item(id)!.status, .ready, library.item(id)!.error ?? "")
+        let section = try library.db.note(id)?.sections.first
+        XCTAssertEqual(section?.frameIDs.count, 2)
+        XCTAssertEqual(markRequests.count, 1, "only what matters is marked")
+        XCTAssertTrue(markRequests.first?.contains("the word Alpha") == true)
+        XCTAssertEqual(section?.marks, [Placed.ref(section!.frameIDs[0]): [StillMark(kind: .box, x: 0.2, y: 0.1, w: 0.4, h: 0.4, text: "The title")]])
+    }
+
+    func testMarkingCanBeTurnedOff() async throws {
+        pointsOut = true
+        answer()
+        let library = try Library(root: folder.appendingPathComponent("lib")), settings = settings(key: "test-key")
+        settings.marksStills = false
+        let processor = Processor(library: library, settings: settings) { _ in FakeGemini.client() }
+        processor.notifies = false
+        let id = library.add(try await makeVideo(), mode: .both, folder: nil)
+        processor.kick()
+        try await wait { ![.queued, .working].contains(library.item(id)!.status) }
+        XCTAssertEqual(library.item(id)!.status, .ready, library.item(id)!.error ?? "")
+        XCTAssertTrue(markRequests.isEmpty)
+        XCTAssertNil(try library.db.note(id)?.sections.first?.marks)
+    }
+
+    func testNotesAreKeptWhenMarkingFails() async throws {
+        (pointsOut, marksFail) = (true, true)
+        answer()
+        let library = try Library(root: folder.appendingPathComponent("lib"))
+        let processor = Processor(library: library, settings: settings(key: "test-key")) { _ in FakeGemini.client() }
+        processor.notifies = false
+        let id = library.add(try await makeVideo(), mode: .both, folder: nil)
+        processor.kick()
+        try await wait { ![.queued, .working].contains(library.item(id)!.status) }
+        XCTAssertEqual(library.item(id)!.status, .ready, library.item(id)!.error ?? "")
+        XCTAssertEqual(try library.db.note(id)?.sections.first?.frameIDs.count, 2)
+        XCTAssertNil(try library.db.note(id)?.sections.first?.marks)
     }
 
     func testWithoutAKeyStillsAreReadyAndWorkContinuesOnceItIsSet() async throws {

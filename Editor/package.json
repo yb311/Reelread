@@ -2,7 +2,7 @@
   "name": "reelread-editor",
   "private": true,
   "type": "module",
-  "license": "UNLICENSED",
+  "license": "MIT",
   "scripts": {
     "build": "esbuild src/editor.js --bundle --minify --format=iife --target=safari18 --legal-comments=none --outfile=../OmniVideo/Resources/editor.js && cp src/editor.css ../OmniVideo/Resources/editor.css && (cd node_modules && for d in prosemirror-* orderedmap rope-sequence w3c-keyname; do echo \"== $d\"; cat \"$d/LICENSE\"; echo; done) > ../OmniVideo/Resources/EditorLicenses.txt"
   },

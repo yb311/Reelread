@@ -27,6 +27,9 @@ final class AppModel {
     let settings: AppSettings
     let processor: Processor
     let libraryAssistant: Assistant
+    let recorder: Recorder
+    let backup: Backup
+    let updater = Updater()
 
     var filter: LibraryFilter? = .all
     var sort: LibrarySort = .added
@@ -52,12 +55,15 @@ final class AppModel {
     var notice: String?
     var showsSetup = false
 
-    init(library: Library, settings: AppSettings, processor: Processor) {
+    init(library: Library, settings: AppSettings, processor: Processor, defaults: UserDefaults = .standard, backups: URL? = nil) {
+        recorder = Recorder(defaults: defaults)
+        backup = Backup(library: library, defaults: defaults, folder: backups)
         self.library = library
         self.settings = settings
         self.processor = processor
         showsSetup = !settings.isSetUp && !processor.isSetUp
         libraryAssistant = Assistant(scope: Assistant.libraryScope, library: library, settings: settings) { processor.ai(.questions) }
+        recorder.finished = { [weak self] in self?.add([($0, self?.settings.defaultMode ?? .both, false)]) }
     }
 
     static func live() throws -> AppModel {
@@ -65,7 +71,8 @@ final class AppModel {
         let env = ProcessInfo.processInfo.environment
         if let root = env["OMNI_LIBRARY"] {
             // A throwaway library and a stand-in for Gemini, for automated checks.
-            let settings = AppSettings(defaults: UserDefaults(suiteName: "ai.omnivideo.mac.debug")!, testKey: env["OMNI_API_KEY"] ?? "")
+            let defaults = UserDefaults(suiteName: "ai.omnivideo.mac.debug")!, settings = AppSettings(defaults: defaults, testKey: env["OMNI_API_KEY"] ?? "")
+            try Backup.finishRestoring(URL(fileURLWithPath: root))
             let library = try Library(root: URL(fileURLWithPath: root))
             let base = env["OMNI_API_BASE"].flatMap(URL.init(string:))
             // Models are large, so a folder with some that are already there can be given.
@@ -78,9 +85,10 @@ final class AppModel {
             }
             if let base { processor.openAIBase = base; processor.web.pollInterval = 0.3 }
             processor.notifies = false
-            return AppModel(library: library, settings: settings, processor: processor)
+            return AppModel(library: library, settings: settings, processor: processor, defaults: defaults, backups: URL(fileURLWithPath: root).deletingLastPathComponent().appendingPathComponent("backups"))
         }
         #endif
+        try Backup.finishRestoring(Library.defaultRoot)
         let settings = AppSettings()
         let library = try Library(root: Library.defaultRoot)
         return AppModel(library: library, settings: settings, processor: Processor(library: library, settings: settings))

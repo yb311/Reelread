@@ -1,4 +1,4 @@
-import { Plugin, PluginKey, NodeSelection } from "prosemirror-state"
+import { Plugin, PluginKey, NodeSelection, TextSelection } from "prosemirror-state"
 import { Decoration, DecorationSet } from "prosemirror-view"
 import { N } from "./schema.js"
 import * as C from "./commands.js"
@@ -23,6 +23,9 @@ const icons = {
   up: '<path d="M8 13V3.500M4 7.500l4-4 4 4"/>', down: '<path d="M8 3v9.500M4 8.500l4 4 4-4"/>', trash: '<path d="M3 4.500h10M6.500 4.500V3h3v1.500M4.500 4.500l.6 8.500h5.800l.6-8.500"/>',
   side: '<path d="M3 5h10M3 8h10M3 11h6"/>', child: '<path d="M4 3v6.500h8M9.500 7l2.500 2.500L9.500 12"/>', link: '<path d="M6.800 9.200a2.300 2.300 0 003.300 0l2-2a2.300 2.300 0 00-3.300-3.300l-.7.7M9.200 6.800a2.300 2.300 0 00-3.300 0l-2 2a2.300 2.300 0 003.300 3.300l.7-.7"/>',
 }
+Object.assign(icons, {
+  marker: '<path d="M9.800 2.800l3.400 3.400L7.500 12H4V8.500zM8 4.600L11.400 8M2.500 14.200h11"/>', comment: '<path d="M3 3.500h10v7.500H8L5 13.500V11H3z"/>',
+})
 export const icon = (name, size) => svg(icons[name], size, ["more", "grip", "play"].includes(name))
 
 export function clock(t) {
@@ -99,7 +102,10 @@ export function blockMenu(view, pos) {
       { title: s.caption, symbol: "text.below.photo", run: () => C.selectText(view, pos + 1 + node.child(0).nodeSize) },
       parent.type === N.row ? null : { title: node.attrs.side ? s.alone : s.beside, symbol: node.attrs.side ? "rectangle" : "rectangle.righthalf.inset.filled", run: () => view.dispatch(view.state.tr.setNodeAttribute(pos, "side", !node.attrs.side)) },
       { title: s.copyPicture, symbol: "doc.on.doc", run: () => app.post("copyStill", { id: node.attrs.id }) },
-      node.attrs.label ? { title: s.copyWords, run: () => app.post("copyText", { text: node.attrs.label }) } : null, "-")
+      node.attrs.label ? { title: s.copyWords, run: () => app.post("copyText", { text: node.attrs.label }) } : null, "-",
+      app.can.annotate && { title: s.markAI, symbol: "sparkles", off: !!app.marking?.[node.attrs.id]?.busy, run: () => annotate(node.attrs.id, parent.type === N.section ? parent.attrs.id : doc.resolve(pos).node(1).attrs.id) },
+      { title: s.markSelf, symbol: "pencil.and.outline", children: [{ title: s.markBox, symbol: "rectangle", run: () => C.addMark(view, pos, "box") }, { title: s.markArrow, symbol: "arrow.up.right", run: () => C.addMark(view, pos, "arrow") }] },
+      node.childCount > 2 ? { title: s.markNone, run: () => C.setMarks(view, pos, []) } : null, "-")
   }
   if (node.type === N.diagram) entries.push({ title: s.copyPicture, symbol: "doc.on.doc", run: () => app.post("copyDiagram", { id: node.attrs.id }) }, "-")
   if (node.type === N.snippet) entries.push({ title: node.attrs.kind === "formula" && node.attrs.detail ? s.copyLatex : s.copy, symbol: "doc.on.doc", run: () => app.post("copyText", { text: node.attrs.kind === "formula" && node.attrs.detail ? node.attrs.detail : node.textContent }) }, "-")
@@ -169,17 +175,122 @@ OverviewPart.prototype.add = function (type) {
   this.view.state.doc.forEach((part, pos) => { if (part.type === type) C.insertBlock(this.view, pos + part.nodeSize - 1, (type === N.tasks ? N.task : N.highlight).create({ id: C.uuid() })) })
 }
 
+const annotate = (id, section) => { app.flush(); app.post("annotate", { id, section }) }
+/// By still, what the AI is doing with it: { busy } or { error }.
+export function setMarking(states) {
+  app.marking = states
+  document.querySelectorAll(".still").forEach(dom => shown.get(dom)?.tell?.())
+}
+
 class StillPart extends Part {
   build() {
     const { id, time } = this.node.attrs
     this.contentDOM = h("div", { class: "caption" })
-    this.dom = h("div", { class: "still" }, h("div", { class: "picture", contenteditable: "false", onclick: () => app.post("zoom", { id }) },
-      h("img", { src: "omni://frame/" + encodeURIComponent(id), draggable: "false", alt: clock(time), loading: "lazy" }), button("time on", app.s.jump, () => app.post("seek", { time }), icon("play", 9), clock(time))), this.contentDOM)
+    this.stage = h("div", { class: "stage" })
+    this.told = h("div", { class: "told" })
+    const img = h("img", { src: "omni://frame/" + encodeURIComponent(id), draggable: "false", alt: clock(time), loading: "lazy", onload: () => { this.ratio = img.naturalWidth / img.naturalHeight || 16 / 9; this.draw() } })
+    this.dom = h("div", { class: "still" }, h("div", { class: "picture", contenteditable: "false", onclick: e => { if (!e.target.closest(".pin, .told")) app.post("zoom", { id }) } }, img, this.stage, this.told, button("time on", app.s.jump, () => app.post("seek", { time }), icon("play", 9), clock(time))), this.contentDOM)
+    this.tell()
     this.refresh()
   }
   same(node) { return node.attrs.id === this.node.attrs.id }
-  refresh() { this.dom.toggleAttribute("data-side", this.node.attrs.side) }
+  refresh() { this.dom.toggleAttribute("data-side", this.node.attrs.side); this.draw() }
+  tell() {
+    const state = app.marking?.[this.node.attrs.id], s = app.s
+    this.told.className = state ? "told on" : "told"
+    this.told.replaceChildren(...(!state ? [] : state.busy ? [h("span", { class: "spinner" }), s.marking] : [state.error, button("tool", s.dismiss, () => app.post("dismissMarks", { id: this.node.attrs.id }), icon("close", 10))]))
+  }
+  /// The mark with the cursor in its words shows its handles.
+  choose(i) { if (this.chosen !== i) { this.chosen = i; this.draw() } }
+  draw() {
+    if (this.held) return
+    const marks = this.node.content.content.slice(2), ratio = this.ratio ?? 16 / 9
+    Object.assign(this.stage.style, ratio >= 16 / 9 ? { width: "100%", height: 16 / 9 / ratio * 100 + "%" } : { height: "100%", width: ratio / (16 / 9) * 100 + "%" })
+    this.stage.replaceChildren(...marks.map((mark, i) => this.pin(mark, i, ratio)))
+  }
+  pin(mark, i, ratio) {
+    const { kind, x, y, w, h: height } = mark.attrs, on = this.chosen === i, pc = v => v * 100 + "%", shape = { x, y, w, h: height }
+    const pin = h("div", { class: `pin ${kind}${on ? " on" : ""}`, title: mark.textContent }), badge = h("span", { class: "badge" }, String(i + 1))
+    const place = a => {
+      if (kind === "box") Object.assign(pin.style, { left: pc(Math.min(a.x, a.x + a.w)), top: pc(Math.min(a.y, a.y + a.h)), width: pc(Math.abs(a.w)), height: pc(Math.abs(a.h)) })
+      else {
+        // The picture is wider than high, which changes the angle.
+        const angle = Math.atan2(a.h, a.w * ratio), svg = (cls, part) => `<${part} class="${cls}" vector-effect="non-scaling-stroke"`
+        const line = `x1="${a.x * 100}" y1="${a.y * 100}" x2="${(a.x + a.w) * 100}" y2="${(a.y + a.h) * 100}"/>`
+        const head = [-.55, .55].map(side => `x1="${(a.x + a.w) * 100}" y1="${(a.y + a.h) * 100}" x2="${(a.x + a.w - .055 * Math.cos(angle + side) / ratio) * 100}" y2="${(a.y + a.h - .055 * Math.sin(angle + side)) * 100}"/>`)
+        lines.innerHTML = [line, ...head].map(l => svg("under", "line") + l).join("") + [line, ...head].map(l => svg("over", "line") + l).join("") + svg("wide", "line") + line
+        Object.assign(badge.style, { left: pc(a.x), top: pc(a.y) })
+      }
+      handles.forEach(([end, dom]) => Object.assign(dom.style, kind === "box" ? {} : { left: pc(a.x + (end === "tip" ? a.w : 0)), top: pc(a.y + (end === "tip" ? a.h : 0)) }))
+    }
+    const lines = document.createElementNS("http://www.w3.org/2000/svg", "svg")
+    lines.setAttribute("viewBox", "0 0 100 100"); lines.setAttribute("preserveAspectRatio", "none")
+    const handles = on ? (kind === "box" ? ["nw", "ne", "sw", "se"] : ["start", "tip"]).map(end => [end, h("i", { class: "end " + end })]) : []
+    if (kind === "arrow") pin.append(lines)
+    pin.append(badge, ...handles.map(([, dom]) => dom))
+    if (on) pin.append(button("gone", app.s.remove, () => this.edit(i, null), icon("close", 9)))
+    if (on && kind === "arrow") Object.assign(pin.lastChild.style, { left: `calc(${pc(x)} + 14px)`, top: `calc(${pc(y)} - 8px)`, right: "auto" })
+    place(shape)
+    const press = e => {
+      if (e.button || e.ctrlKey || e.target.closest("button")) return
+      e.preventDefault(); e.stopPropagation()
+      const box = this.stage.getBoundingClientRect(), end = handles.find(([, dom]) => dom === e.target)?.[0], from = { x: e.clientX, y: e.clientY }, inside = v => Math.min(1, Math.max(0, v))
+      let now = shape, moved = false
+      this.held = true
+      const drag = e => {
+        const dx = (e.clientX - from.x) / box.width, dy = (e.clientY - from.y) / box.height
+        if (!moved && Math.hypot(e.clientX - from.x, e.clientY - from.y) < 3) return
+        moved = true
+        let [x1, y1, x2, y2] = [shape.x, shape.y, shape.x + shape.w, shape.y + shape.h]
+        if (!end) {
+          const sx = Math.min(Math.max(dx, -Math.min(x1, x2)), 1 - Math.max(x1, x2)), sy = Math.min(Math.max(dy, -Math.min(y1, y2)), 1 - Math.max(y1, y2));
+          [x1, y1, x2, y2] = [x1 + sx, y1 + sy, x2 + sx, y2 + sy]
+        } else {
+          if (["nw", "sw", "start"].includes(end)) x1 = inside(x1 + dx); else x2 = inside(x2 + dx)
+          if (["nw", "ne", "start"].includes(end)) y1 = inside(y1 + dy); else y2 = inside(y2 + dy)
+        }
+        now = { x: x1, y: y1, w: x2 - x1, h: y2 - y1 }
+        if (kind === "box") { if (now.w < 0) now = { ...now, x: now.x + now.w, w: -now.w }; if (now.h < 0) now = { ...now, y: now.y + now.h, h: -now.h } }
+        place(now)
+      }
+      const release = () => {
+        removeEventListener("mousemove", drag); removeEventListener("mouseup", release); this.held = false
+        addEventListener("click", e => { if (this.dom.contains(e.target)) { e.stopPropagation(); e.preventDefault() } }, { capture: true, once: true })
+        if (moved && (kind === "box" ? now.w > .01 && now.h > .01 : Math.hypot(now.w, now.h) > .02)) this.edit(i, now); else this.write(i)
+      }
+      addEventListener("mousemove", drag); addEventListener("mouseup", release)
+    }
+    pin.addEventListener("mousedown", press)
+    return pin
+  }
+  /// Moved, or taken away.
+  edit(i, shape) {
+    const { view } = this, at = C.markAt(view.state.doc, this.getPos(), i), mark = view.state.doc.nodeAt(at), tr = view.state.tr
+    if (!shape) { view.dispatch(tr.delete(at, at + mark.nodeSize)); return }
+    const round = v => Math.round(v * 1e4) / 1e4
+    tr.setNodeMarkup(at, null, { ...mark.attrs, ...Object.fromEntries(Object.entries(shape).map(([k, v]) => [k, round(v)])) })
+    view.dispatch(tr.setSelection(TextSelection.create(tr.doc, at + 1 + mark.content.size))); view.focus(); this.draw()
+  }
+  /// The cursor goes to the words of a mark.
+  write(i) {
+    const { view } = this, at = C.markAt(view.state.doc, this.getPos(), i)
+    view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, at + 1 + view.state.doc.nodeAt(at).content.size))); view.focus()
+    this.draw()
+  }
 }
+
+/// Shows the handles of the mark whose words have the cursor.
+export const markTools = new Plugin({
+  view: () => {
+    let last = null
+    return { update(view) {
+      const { $head } = view.state.selection, still = $head.parent.type === N.pmark ? C.around($head, N.still) : null, part = still && shown.get(view.nodeDOM(still.pos))
+      if (last && last !== part) last.choose(null)
+      part?.choose($head.index(still.depth) - 2)
+      last = part ?? null
+    } }
+  },
+})
 
 class SnippetPart extends Part {
   build() {
@@ -288,6 +399,9 @@ function decorate(state) {
     out.push(Decoration.widget(end, view => button("widget adddiagram", s.addDiagram, () => menu(insertions(view, view.posAtDOM(view.dom.querySelector(".diagrams"), view.dom.querySelector(".diagrams").childNodes.length))), icon("plus", 12), s.addDiagram), { side: 2, key: "add", ignoreSelection: true, stopEvent: () => true }))
   })
   const mark = (node, pos, attrs) => out.push(Decoration.node(pos, pos + node.nodeSize, attrs))
+  // Written out, because WebKit does not count anew when sections come in or move.
+  let step = 0
+  doc.forEach((part, start) => { if (part.type === N.section) mark(part.child(0), start + 1, { "data-step": ++step }) })
   // Lists count on from the lowest number, wherever that one went.
   doc.forEach((part, start) => {
     if (part.type !== N.section && part.type !== N.overview) return
@@ -309,7 +423,7 @@ function decorate(state) {
       values.forEach(x => mark(x.item, x.pos, x.v === null ? { class: "bad", title: s.needsNumber } : { style: `--v:${x.v / top}` }))
     }
     if (node.isTextblock && node.content.size === 0) {
-      const hint = { stitle: s.title, ctitle: s.title, ptitle: s.title, ptext: s.caption, dtitle: s[parent.attrs?.kind], dmark: () => s[{ flow: "arrow", bars: "value" }[kindAt(pos)] ?? "time"], dlabel: s.name, ddetail: s.detail, highlight: s.write, task: s.write }[node.type.name]
+      const hint = { stitle: s.title, ctitle: s.title, ptitle: s.title, ptext: s.caption, pmark: s.markWords, dtitle: s[parent.attrs?.kind], dmark: () => s[{ flow: "arrow", bars: "value" }[kindAt(pos)] ?? "time"], dlabel: s.name, ddetail: s.detail, highlight: s.write, task: s.write }[node.type.name]
       if (hint) mark(node, pos, { class: "empty", "data-hint": typeof hint === "function" ? hint() : hint })
       else if (node.type === N.paragraph && parent.type !== N.table_cell && ($head.parent === node || parent.childCount === (parent.type === N.section ? 2 : 1)))
         mark(node, pos, { class: "empty", "data-hint": $head.parent === node && (parent.type === N.section || parent.type === N.overview) ? s.slash : s.write })
@@ -319,7 +433,7 @@ function decorate(state) {
   for (let d = $head.depth; d > 0; d--) {
     const node = $head.node(d)
     if (node.type === N.ditem) { if (inItem) continue; inItem = true }
-    if ([N.still, N.callout, N.ditem, N.diagram, N.snippet, N.table].includes(node.type)) mark(node, $head.before(d), { class: "here" })
+    if ([N.still, N.pmark, N.callout, N.ditem, N.diagram, N.snippet, N.table].includes(node.type)) mark(node, $head.before(d), { class: "here" })
   }
   return DecorationSet.create(doc, out)
 }
@@ -517,7 +631,7 @@ export const handle = new Plugin({
     let ghost = null, scroll = null
 
     const press = e => {
-      if (e.button || e.ctrlKey || e.target.closest?.("button")) return
+      if (e.button || e.ctrlKey || e.target.closest?.("button, .pin, .told")) return
       const still = e.target.closest?.(".picture")?.closest(".still"), found = grip.contains(e.target) ? target : still && view.dom.contains(still) ? find(e.clientX, e.clientY, still.querySelector(".picture")) : null
       if (!found) return
       e.preventDefault()
@@ -625,12 +739,25 @@ export const edges = new Plugin({
 
 // MARK: The bar above selected words
 
+/// A comment that is being written: the words it is about, and what it says.
+let noting = null
+/// Takes it over as it is, before the notes are saved or left.
+export let keepNote = () => {}
 export const bubble = new Plugin({
+  // The words may move meanwhile, for instance when the AI has marked a picture above them.
+  state: { init: () => null, apply(tr) {
+    if (!noting || !tr.docChanged) return null
+    const from = tr.mapping.map(noting.from, 1), to = tr.mapping.map(noting.to, -1)
+    Object.assign(noting, { from, to: Math.max(from, to) })
+    return null
+  } },
   view(view) {
+    noting = null
     const dom = h("div", { class: "bubble", contenteditable: "false" })
     view.dom.parentNode.append(dom)
+    /// `linking` while an address is written.
     let linking = false, pressed = false
-    const { bold, italic, mono: code, link } = view.state.schema.marks
+    const { bold, italic, mono: code, link, marker } = view.state.schema.marks
     const has = mark => { const { from, to } = view.state.selection; return view.state.doc.rangeHasMark(from, to, mark) }
     const toggle = mark => () => { const { from, to } = view.state.selection; view.dispatch(has(mark) ? view.state.tr.removeMark(from, to, mark) : view.state.tr.addMark(from, to, mark.create())); view.focus() }
     const address = () => { let found = ""; const { from, to } = view.state.selection; view.state.doc.nodesBetween(from, to, n => { found ||= link.isInSet(n.marks)?.attrs.href ?? "" }); return found }
@@ -642,7 +769,44 @@ export const bubble = new Plugin({
       if (/^(https?|mailto):/i.test(href)) tr.addMark(from, to, link.create({ href }))
       view.dispatch(tr); view.focus()
     }
+    /// The marked words around the cursor.
+    function passage() {
+      const { $head } = view.state.selection, parent = $head.parent
+      if (!parent.isTextblock) return null
+      const parts = [], start = $head.start()
+      parent.forEach((n, offset) => {
+        const mark = marker.isInSet(n.marks), last = parts.at(-1), from = start + offset, to = from + n.nodeSize
+        if (mark && last?.to === from && last.mark.eq(mark)) last.to = to; else if (mark) parts.push({ mark, from, to })
+      })
+      const found = parts.find(p => p.from < $head.pos && $head.pos < p.to)
+      return found ? { from: found.from, to: found.to, note: found.mark.attrs.note } : null
+    }
+    function comment(at) { noting = at; fill(); place(at.from, at.to); dom.classList.add("on") }
+    function setNote(value) {
+      const { from, to } = noting, tr = view.state.tr
+      noting = null
+      if (from === to) { view.focus(); return update() }
+      tr.removeMark(from, to, marker).addMark(from, to, marker.create({ note: value.trim() }))
+      view.dispatch(tr); view.focus(); update()
+    }
+    keepNote = () => { const input = noting && dom.querySelector("textarea"); if (input && input.value.trim() !== noting.note) setNote(input.value) }
+    const noteIn = () => { let note = ""; const { from, to } = view.state.selection; view.state.doc.nodesBetween(from, to, n => { note ||= marker.isInSet(n.marks)?.attrs.note ?? "" }); return note }
     function fill() {
+      dom.classList.toggle("wide", !!noting)
+      if (noting) {
+        const s = app.s, grow = () => { input.style.height = "auto"; input.style.height = Math.min(input.scrollHeight, 160) + "px"; place(noting.from, noting.to) }
+        const input = h("textarea", { placeholder: s.commentHint, rows: "1", oninput: () => grow(), onkeydown: e => { e.stopPropagation(); if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); setNote(input.value) } else if (e.key === "Escape") { noting = null; view.focus(); update() } } })
+        input.value = noting.note
+        dom.replaceChildren(input, button("tool", s.done, () => setNote(input.value), "✓"))
+        setTimeout(() => { input.focus(); if (noting) grow() })
+        return
+      }
+      const here = view.state.selection.empty && passage()
+      if (here) {
+        const s = app.s, clear = () => { view.dispatch(view.state.tr.removeMark(here.from, here.to, marker)); view.focus() }
+        dom.replaceChildren(...(here.note ? [h("span", { class: "note" }, here.note)] : []), button("tool", here.note ? s.commentEdit : s.comment, () => comment(here), icon("comment")), button("tool", s.unmark, clear, icon("trash")))
+        return
+      }
       const s = app.s, on = mark => has(mark) ? "tool on" : "tool"
       if (linking) {
         const input = h("input", { placeholder: s.address, value: address(), onkeydown: e => { e.stopPropagation(); if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); setLink(input.value) } else if (e.key === "Escape") { linking = false; view.focus(); update() } } })
@@ -650,21 +814,28 @@ export const bubble = new Plugin({
         setTimeout(() => input.focus())
       } else {
         dom.replaceChildren(button(on(bold), s.bold, toggle(bold), h("b", {}, "B")), button(on(italic), s.italic, toggle(italic), h("i", {}, "I")), button(on(code), s.codeMark, toggle(code), h("code", {}, "</>")),
+          h("span", { class: "gap" }), button(on(marker), s.marker, toggle(marker), icon("marker")), button("tool", s.comment, () => { const { from, to } = view.state.selection; comment({ from, to, note: noteIn() }) }, icon("comment")), h("span", { class: "gap" }),
           button(on(link), s.link, () => { linking = true; fill() }, icon("link")), ...(address() ? [button("tool", s.openLink, () => app.post("link", { url: address() }), "↗")] : []))
       }
     }
     function update() {
       const { selection, doc } = view.state, { from, to, $from, empty } = selection
+      if (noting) return place(noting.from, noting.to)
+      const here = !pressed && !linking && view.hasFocus() && empty && passage()
+      if (here) { fill(); place(here.from, here.to); dom.classList.add("on"); return }
       const allowed = !empty && selection.$from && !(selection instanceof NodeSelection) && $from.parent.isTextblock && $from.parent.type.allowsMarkType(bold) && doc.textBetween(from, to, " ").trim()
       if (!allowed || pressed || (!view.hasFocus() && !linking)) { linking = false; dom.classList.remove("on"); return }
       if (!linking) fill()
       dom.classList.add("on")
+      place(from, to)
+    }
+    function place(from, to) {
       const outer = dom.parentNode.getBoundingClientRect(), a = view.coordsAtPos(from), b = view.coordsAtPos(to, -1), same = Math.abs(a.top - b.top) < 4
       const top = a.top - outer.top - dom.offsetHeight - 6, below = a.top < 44
       dom.style.top = (below ? b.bottom - outer.top + 6 : top) + "px"
       dom.style.left = Math.max(4, Math.min((same ? (a.left + b.left) / 2 : a.left + 60) - outer.left - dom.offsetWidth / 2, outer.width - dom.offsetWidth - 4)) + "px"
     }
-    const down = e => { if (!dom.contains(e.target)) { pressed = view.dom.contains(e.target); if (linking) { linking = false } update() } }, up = () => { if (pressed) { pressed = false; setTimeout(update) } }
+    const down = e => { if (!dom.contains(e.target)) { pressed = view.dom.contains(e.target); if (linking) { linking = false } if (noting) setNote(dom.querySelector("textarea").value); update() } }, up = () => { if (pressed) { pressed = false; setTimeout(update) } }
     document.addEventListener("mousedown", down); document.addEventListener("mouseup", up)
     view.dom.addEventListener("blur", () => setTimeout(update)); view.dom.addEventListener("focus", () => setTimeout(update))
     return { update: () => { if (!linking) update() }, destroy: () => { dom.remove(); document.removeEventListener("mousedown", down); document.removeEventListener("mouseup", up) } }

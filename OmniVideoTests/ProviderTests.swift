@@ -79,11 +79,24 @@ final class ProviderTests: XCTestCase {
             check(made, name)
         }
         XCTAssertEqual(StrictSchema.unwrap(#"{"list":[1,2]}"#, ["type": "array"]), "[1,2]")
-        let ending = Prompts.notesSchema(sections: 4), sections = (ending["properties"] as? [String: [String: Any]])?["sections"]
-        XCTAssertEqual(sections?["maxItems"] as? Int, 6)
-        XCTAssertEqual((((sections?["items"] as? [String: Any])?["properties"] as? [String: [String: Any]])?["main"])?["minLength"] as? Int, 2)
-        check(StrictSchema.bounded(StrictSchema.make(ending)), "ending")
+        for (name, schema) in ["outline": Prompts.outlineSchema(sections: 4), "section": Prompts.sectionSchema] { check(StrictSchema.bounded(StrictSchema.make(schema)), name) }
+        let fields = Prompts.sectionSchema["properties"] as? [String: [String: Any]]
+        XCTAssertEqual(fields?["main"]?["minLength"] as? Int, 2)
+        XCTAssertNil(fields?["start"], "the time comes from the outline")
         XCTAssertEqual(StrictSchema.unwrap(#"[1,2]"#, ["type": "array"]), "[1,2]", "an answer without the wrapper is taken as it is")
+    }
+
+    func testAnOutlineCoversEverything() throws {
+        let raw = #"{"kind":"lecture","tags":["a"],"sections":[{"start":"0:09","title":"One"},{"start":"1:00","title":"Two"},{"start":"1:02","title":"Too close"},{"start":"nonsense","title":"No time"},{"start":"2:00","title":"Three"},{"start":"9:59","title":"At the end"}]}"#
+        let found = try XCTUnwrap(ModelOutput.outline(raw, from: 100, to: 700))
+        XCTAssertEqual(found.stretches, [Stretch(start: 100, end: 160, title: "One"), Stretch(start: 160, end: 220, title: "Two"), Stretch(start: 220, end: 700, title: "Three")])
+        XCTAssertEqual(found.kind, .lecture)
+        XCTAssertNil(ModelOutput.outline(#"{"sections":[]}"#, from: 0, to: 10))
+        let frame = Frame(id: "x/7", time: 170, file: "7.jpg")
+        let section = try XCTUnwrap(ModelOutput.section(#"{"aim":"a","basis":[],"main":"Text.","show":{"form":"beside","heading":"","pictures":[{"id":"F1","caption":"See"}],"text":""},"snippets":[],"then":"","title":"T"}"#, frames: ["F1": frame], start: 160))
+        XCTAssertEqual([section.title, section.body, section.form], ["T", "![See](7 side)\nText.", "beside"])
+        XCTAssertEqual(section.start, 160)
+        XCTAssertNil(ModelOutput.section(#"{"main":"","then":""}"#, frames: [:], start: 0))
     }
 
     func testLooseTablesAreRepaired() {

@@ -56,9 +56,10 @@ final class Assistant {
         error = nil
         isAnswering = true
         let system = Prompts.chat(context: Self.context(items, db: library.db, budget: ai.limits.material), multiple: scope == Self.libraryScope)
+        let meter = Meter(item: scope == Self.libraryScope ? "" : scope, db: library.db)
         task = Task {
             do {
-                var answer = try await ai.client.generate(model: ai.model, system: system, messages: messages.suffix(20))
+                var answer = try await Meter.$current.withValue(meter) { try await ai.client.generate(model: ai.model, system: system, messages: messages.suffix(20)) }
                 if scope == Self.libraryScope { answer = Self.resolveCitations(answer, items) }
                 let reply = ChatMessage(fromUser: false, text: answer)
                 messages.append(reply)
@@ -96,7 +97,7 @@ final class Assistant {
         for (n, item) in items.enumerated() {
             var block = "### RECORDING V\(n + 1): \(item.title) (\(Timecode.string(item.duration)))\n"
             if let note = try? db.note(item.id) {
-                block += "NOTES\n\(note.overview)\n"
+                block += "NOTES\n\(Marker.plain(note.overview))\n"
                 block += note.sections.map { "[\(Timecode.string($0.start))] \($0.title)\n\($0.plainBody)" }.joined(separator: "\n") + "\n"
                 block += note.actions.map { "TODO \($0.owner): \($0.text)" }.joined(separator: "\n") + "\n"
             }
@@ -104,7 +105,7 @@ final class Assistant {
             let share = budget / items.count
             if size(block) > share {
                 if let note = try? db.note(item.id) {
-                    block = "### RECORDING V\(n + 1): \(item.title) (\(Timecode.string(item.duration)))\nNOTES\n\(note.overview)\n" + note.sections.map { "[\(Timecode.string($0.start))] \($0.title)" }.joined(separator: "\n") + "\n"
+                    block = "### RECORDING V\(n + 1): \(item.title) (\(Timecode.string(item.duration)))\nNOTES\n\(Marker.plain(note.overview))\n" + note.sections.map { "[\(Timecode.string($0.start))] \($0.title)" }.joined(separator: "\n") + "\n"
                 }
                 if size(block) > share { block = String(block.prefix(max(60, block.count * share / size(block)))) + "\n" }
             }

@@ -30,6 +30,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     /// Work continues with the window closed.
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
+    /// A recording is brought to its end first.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let model, model.recorder.state == .recording || model.recorder.state == .finishing else { return .terminateNow }
+        Task {
+            await model.recorder.stop()
+            while model.recorder.isBusy { try? await Task.sleep(for: .milliseconds(100)) }
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
+    }
+
     /// A model loaded for this app would otherwise stay in memory.
     func applicationWillTerminate(_ notification: Notification) {
         let done = DispatchSemaphore(value: 0)
@@ -68,11 +79,15 @@ struct OmniVideoApp: App {
                         .environment(model.library)
                         .environment(model.settings)
                         .environment(model.processor)
+                        .environment(model.recorder)
                         .preferredColorScheme(model.settings.theme.scheme)
                         .onAppear {
                             delegate.attach(model)
                             model.processor.kick()
                             model.processor.readMissingText()
+                            model.recorder.recover()
+                            model.backup.start()
+                            model.updater.start()
                             #if DEBUG
                             DebugDriver.start(model)
                             #endif
@@ -94,9 +109,18 @@ struct OmniVideoApp: App {
                     .environment(model.library)
                     .environment(model.settings)
                     .environment(model.processor)
+                    .environment(model.backup)
+                    .environment(model.updater)
                     .preferredColorScheme(model.settings.theme.scheme)
                     .id(model.settings.language)
             }
+        }
+
+        // While recording, the window is usually out of the way.
+        MenuBarExtra(isInserted: Binding { model?.recorder.isBusy == true && model?.recorder.state != .choosing } set: { _ in }) {
+            if let recorder = model?.recorder { Button(L("停止录制")) { Task { await recorder.stop() } }.disabled(recorder.state != .recording) }
+        } label: {
+            if let recorder = model?.recorder { RecordingClock(recorder: recorder) }
         }
     }
 }
@@ -106,9 +130,17 @@ struct AppCommands: Commands {
     @AppStorage("showsSidebar") private var showsSidebar = true
 
     var body: some Commands {
+        CommandGroup(after: .appInfo) {
+            if let version = model.updater.ready {
+                Button(L("重新打开以更新到 %@", version)) { model.updater.reopen() }
+            } else {
+                Button(L("检查更新…")) { model.updater.check() }.disabled(!Updater.isPossible)
+            }
+        }
         CommandGroup(replacing: .newItem) {
             Button(L("导入…")) { model.chooseFiles() }.keyboardShortcut("o")
             Button(L("导入并选择处理方式…")) { model.chooseFiles(asking: true) }.keyboardShortcut("o", modifiers: [.command, .shift])
+            Menu(L("录制")) { RecordMenu(recorder: model.recorder) }
             Divider()
             Button(L("导出…")) { model.export = .init(ids: model.openID.map { [$0] } ?? Array(model.selection)) }
                 .keyboardShortcut("e").disabled(model.openID == nil && model.selection.isEmpty)

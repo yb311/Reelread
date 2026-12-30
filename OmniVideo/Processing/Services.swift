@@ -332,6 +332,7 @@ struct SpeechClient: Sendable {
         request.httpBody = body
         let answer = try transport.object(await transport.send(request, attempts: 5).0)
         guard let text = answer["text"] as? String else { throw AIError(kind: .badOutput, provider: transport.provider) }
+        if !transport.isLocal { Meter.add(Usage(provider: transport.provider, model: model, seconds: Double(samples.count) / 16_000)) }
         return (text.trimmingCharacters(in: .whitespacesAndNewlines), (answer["languages"] as? [[String: Any]] ?? []).compactMap { $0["code"] as? String })
     }
 }

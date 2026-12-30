@@ -10,6 +10,8 @@ final class NoteEditor: NSObject {
     struct Actions {
         var seek: (Double) -> Void = { _ in }
         var zoom: (Frame) -> Void = { _ in }
+        /// Points things out in a still. Nil where the AI cannot see.
+        var annotate: ((Frame, String) -> Void)?
         var capture: ((String) -> Void)?
         var watch: ((String) -> Void)?
         var draw: (Diagram.Kind?, String?, Int?) -> Void = { _, _, _ in }
@@ -35,7 +37,7 @@ final class NoteEditor: NSObject {
     private(set) var isWriting = false
     /// Rewritten texts and what became of them, by section.
     private(set) var writing: [String: State] = [:]
-    @ObservationIgnored var actions = Actions() { didSet { if actions.capture == nil || actions.watch == nil || oldValue.capture == nil || oldValue.watch == nil { sendAbilities() } } }
+    @ObservationIgnored var actions = Actions() { didSet { if actions.capture == nil || actions.watch == nil || oldValue.capture == nil || oldValue.watch == nil || (actions.annotate == nil) != (oldValue.annotate == nil) { sendAbilities() } } }
     @ObservationIgnored let webView: WKWebView
     @ObservationIgnored private let document: VideoDocument
     @ObservationIgnored private let library: Library
@@ -106,11 +108,39 @@ final class NoteEditor: NSObject {
 
     func undo() { call("undo") }
 
+    // MARK: Pointing things out in a still
+
+    private struct Marking: Encodable, Equatable { var busy = false, error: String? }
+    /// By the name of the still.
+    @ObservationIgnored private var marking: [String: Marking] = [:] { didSet { if marking != oldValue { call("marking", marking) } } }
+
+    func annotate(_ frame: Frame, in section: String, ai: AI?, language: String) {
+        let ref = Placed.ref(frame.id)
+        guard marking[ref]?.busy != true else { return }
+        guard let ai else { marking[ref] = Marking(error: L("先在设置里选好写笔记的 AI。")); return }
+        guard ai.limits.seesPictures else { marking[ref] = Marking(error: L("现在写笔记用的 AI 看不了图片，在设置里换一个能看图的。")); return }
+        marking[ref] = Marking(busy: true)
+        let url = library.frameURL(frame, of: document.id), part = document.note?.sections.first { $0.id == section }, lines = document.lines, screen = document.screen
+        Task {
+            do {
+                let marks = try await Meter.$current.withValue(document.meter) { try await Annotator.marks(in: frame, at: url, of: part, lines: lines, screen: screen, ai: ai, language: language) }
+                marking[ref] = marks.isEmpty ? Marking(error: L("AI 觉得这张图里没有需要特别标出来的。")) : nil
+                if !marks.isEmpty { call("annotate", ref, marks.map(NoteTree.mark)) }
+            } catch { marking[ref] = Marking(error: error.localizedDescription) }
+        }
+    }
+
+    /// The still as it is shown, with its marks.
+    private func picture(_ frame: Frame) -> NSImage? {
+        guard let image = MediaTools.thumbnail(library.frameURL(frame, of: document.id), maxPixels: 4000) else { return nil }
+        return NSImage(cgImage: MarkedStill.draw(document.marks(of: frame), on: image), size: .zero)
+    }
+
     /// Takes over what was written in the last moment. The editor has to live until then.
     func finish() { webView.evaluateJavaScript("omni.flush();0") { _, _ in withExtendedLifetime(self) {} } }
 
-    private struct Abilities: Encodable { var capture: Bool, watch: Bool }
-    private var abilities: Abilities { Abilities(capture: actions.capture != nil, watch: actions.watch != nil) }
+    private struct Abilities: Encodable { var capture: Bool, watch: Bool, annotate: Bool }
+    private var abilities: Abilities { Abilities(capture: actions.capture != nil, watch: actions.watch != nil, annotate: actions.annotate != nil) }
     private func sendAbilities() { call("setCan", abilities) }
 
     private struct Start: Encodable { var strings: [String: String], numbered: Bool, header: Header?, doc: Tree, can: Abilities, generation: Int }
@@ -124,6 +154,7 @@ final class NoteEditor: NSObject {
         strings["highlights"] = highlights
         call("start", Start(strings: strings, numbered: isNumbered, header: header, doc: tree.tree(note), can: abilities, generation: generation))
         call("states", states)
+        if !marking.isEmpty { call("marking", marking) }
         call("setActive", active, false)
     }
 
@@ -144,6 +175,8 @@ final class NoteEditor: NSObject {
         case "focus": isWriting = message["on"] as? Bool ?? false
         case "seek": (message["time"] as? Double).map(actions.seek)
         case "zoom": document.frame("\(document.id)/\(id)").map(actions.zoom)
+        case "annotate": if let section, let frame = document.frame("\(document.id)/\(id)") { actions.annotate?(frame, section) }
+        case "dismissMarks": marking[id] = nil
         case "capture": section.map { actions.capture?($0) }
         case "watch": section.map { actions.watch?($0) }
         case "draw":
@@ -159,7 +192,7 @@ final class NoteEditor: NSObject {
         case "removeTag": actions.removeTag(message["tag"] as? String ?? "")
         case "copyText": copy { $0.setString(text, forType: .string) }
         case "copyStill":
-            if let frame = document.frame("\(document.id)/\(id)"), let image = NSImage(contentsOf: library.frameURL(frame, of: document.id)) { copy { $0.writeObjects([image]) } }
+            if let frame = document.frame("\(document.id)/\(id)"), let image = picture(frame) { copy { $0.writeObjects([image]) } }
         case "copyDiagram":
             let all = (document.note?.diagrams ?? []) + (document.note?.sections.flatMap { $0.diagrams ?? [] } ?? [])
             if let diagram = all.first(where: { $0.id == id }), let image = DiagramDrawing.picture(diagram) { copy { $0.writeObjects([image]) } }
@@ -206,7 +239,7 @@ final class NoteEditor: NSObject {
         writing[key] = State(section: key, kind: .writing)
         Task {
             do {
-                let result = try await ai.client.generate(model: ai.model, system: nil, messages: [ChatMessage(fromUser: true, text: prompt)])
+                let result = try await Meter.$current.withValue(document.meter) { try await ai.client.generate(model: ai.model, system: nil, messages: [ChatMessage(fromUser: true, text: prompt)]) }
                 let current = document.note?.sections.first { $0.id == id }
                 writing[key] = State(section: key, kind: .suggestion, text: result, nodes: tree.blocks(result, of: current))
             } catch { fail(error.localizedDescription) }
@@ -220,7 +253,8 @@ final class NoteEditor: NSObject {
             "jump": L("跳到这里"), "more": L("更多"), "text": L("文字"), "heading": L("小标题"), "bullet": L("列表"), "number": L("编号列表"), "quote": L("引用"), "box": L("提示框"),
             "table": L("表格"), "drawAI": L("让 AI 画图表"), "drawKind": L("指定图表类型"), "drawSelf": L("自己画图表"), "turnInto": L("改成"), "alone": L("单独占一行"), "together": L("和这张图并排"), "beside": L("放在文字旁边"),
             "caption": L("修改说明"), "copyPicture": L("复制图片"), "copyWords": L("复制画面上的文字"), "copyLatex": L("复制 LaTeX"), "copy": L("复制"), "up": L("上移"), "down": L("下移"),
-            "below": L("在下面加一条"), "above": L("在上方插入"), "belowRow": L("在下面插入"), "remove": L("删除"), "row": L("行"), "columnMenu": L("列"), "removeRow": L("删除这一行"), "removeColumn": L("删除这一列"),
+            "below": L("在下面加一条"), "above": L("在上方插入"), "belowRow": L("在下面插入"), "markAI": L("让 AI 标注"), "markSelf": L("自己标注"), "markBox": L("加一个框"), "markArrow": L("加一个箭头"), "markNone": L("清除标注"), "markWords": L("写上这是什么"), "marking": L("正在标注…"),
+            "marker": L("划重点"), "unmark": L("取消划重点"), "comment": L("写批注"), "commentEdit": L("修改批注"), "commentHint": L("写下你的批注"), "remove": L("删除"), "row": L("行"), "columnMenu": L("列"), "removeRow": L("删除这一行"), "removeColumn": L("删除这一列"),
             "left": L("在左侧插入"), "right": L("在右侧插入"), "addRow": L("加一行"), "addColumn": L("加一列"), "capture": L("加入当前画面"), "watch": L("深度看这一段…"),
             "improve": L("让 AI 改写"), "expand": L("让 AI 扩写"), "insertEnd": L("在末尾插入"), "removeSection": L("删除这一段"), "formula": L("公式"), "code": L("代码"), "sameLevel": L("加一项"),
             "nextLevel": L("加下一级"), "done": L("完成"), "enlarge": L("放大"), "needsNumber": L("柱状图的数值要写成数字，比如 1,200、18% 或 3.5万。"), "title": L("标题"), "time": L("时间"),

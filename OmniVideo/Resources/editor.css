@@ -2,6 +2,7 @@
   color-scheme: light dark; --signal: light-dark(#C93614, #FF7A50);
   --canvas: light-dark(#F0F1F2, #23272A); --surface: light-dark(#FFFFFF, #15191C); --raised: light-dark(#E2E4E6, #32373A); --line: light-dark(#DCE1E4, #2A3136);
   --ink: light-dark(#101619, #EEF2F4); --muted: light-dark(#56626A, #9AA6AD); --bad: light-dark(#B3261E, #FF8A80);
+  --marker: light-dark(#FFE98A, #5E4E10); --pin: #FFD60A;
   --b1: light-dark(#2F6FB0, #7FB2E5); --b2: light-dark(#1B7F6C, #5CC4AE); --b3: light-dark(#8A6414, #D9B45B); --b4: light-dark(#7A4FA3, #BE9AE0);
   --b5: light-dark(#A04468, #E591B1); --b6: light-dark(#4D7A24, #9CCB6C); --b7: light-dark(#5B6B75, #A7B7C0); --b8: light-dark(#9C5530, #DDA07E);
 }
@@ -51,6 +52,8 @@ pre, .source { font: 12.5px/1.6 ui-monospace, Menlo, monospace; white-space: pre
 pre { background: var(--canvas); border-radius: 6px; padding: 10px 12px; }
 :not(pre) > code { font: .92em ui-monospace, Menlo, monospace; background: var(--canvas); border-radius: 3px; padding: 1px 3px; }
 a { color: var(--signal); text-decoration: none; } a:hover { text-decoration: underline; }
+mark { background: var(--marker); color: inherit; border-radius: 2px; padding: 1px 0; -webkit-box-decoration-break: clone; }
+mark.noted { border-bottom: 2px solid color-mix(in srgb, var(--pin) 72%, #6b5200); cursor: pointer; }
 .empty { position: relative; }
 .empty::before { content: attr(data-hint) !important; position: absolute; left: 0; right: 0; color: var(--muted); opacity: .65; pointer-events: none; font-weight: 400; white-space: nowrap; overflow: hidden; }
 .body table { width: 100%; border-collapse: collapse; font-size: .96em; clear: both; }
@@ -82,7 +85,7 @@ table.here td { padding-left: 6px; } table.here { margin-left: -6px !important; 
 .rail .time { padding: 0 6px; }
 .rail i { flex: 1; width: 2px; margin: 6px 0; border-radius: 1px; background: var(--line); } .section.active > .rail i { background: var(--signal); }
 .stitle { font-size: 19px; font-weight: 650; line-height: 1.4; margin-bottom: 11px !important; padding-right: 30px; }
-.numbered { counter-reset: part; } .numbered .section { counter-increment: part; } .numbered .stitle::before { content: counter(part) "  " !important; position: static; color: var(--muted); font-weight: 650; opacity: 1; }
+.numbered .stitle::before { content: attr(data-step) "  " !important; position: static; color: var(--muted); font-weight: 650; opacity: 1; }
 .more { width: 26px; height: 22px; display: grid; place-items: center; border-radius: 5px; color: var(--muted); opacity: 0; position: absolute; right: -4px; top: 2px; }
 .section:hover > .more, .overview:hover > .more { opacity: 1; } .more:hover, .tool:hover { background: var(--raised); color: var(--ink); }
 
@@ -103,6 +106,22 @@ table.here td { padding-left: 6px; } table.here { margin-left: -6px !important; 
 .snippet { background: var(--canvas); border-radius: 8px; padding: 10px 12px; clear: both; }
 .snippet .head { font-size: 11px; font-weight: 500; color: var(--muted); margin-bottom: 5px; }
 .formula .source { font: 18px/1.5 ui-serif, "New York", serif; text-align: center; white-space: pre-wrap; padding: 6px 0; }
+
+/* What is pointed out in a picture. Same look as MarkedStill in Swift. */
+.stage { position: absolute; inset: 0; margin: auto; pointer-events: none; }
+.pin { position: absolute; pointer-events: auto; cursor: pointer; } .pin.on { cursor: move; z-index: 1; }
+.pin.box { border: 2.5px solid var(--pin); border-radius: 5px; box-shadow: 0 0 0 1px rgb(16 22 25 / .65), inset 0 0 0 1px rgb(16 22 25 / .65); }
+.pin.arrow { inset: 0; pointer-events: none; } .pin.arrow > :not(svg) { pointer-events: auto; } .pin svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+.pin line { stroke-linecap: round; fill: none; } .under { stroke: rgb(16 22 25 / .7); stroke-width: 5px; } .over { stroke: var(--pin); stroke-width: 2.6px; } .wide { stroke: transparent; stroke-width: 16px; pointer-events: stroke; }
+.badge { position: absolute; left: 0; top: 0; translate: -50% -50%; min-width: 17px; height: 17px; border-radius: 9px; background: var(--pin); color: #101619; font: 700 11px/17px -apple-system; text-align: center; box-shadow: 0 0 0 1px rgb(16 22 25 / .5); }
+.end { position: absolute; width: 11px; height: 11px; translate: -50% -50%; border-radius: 50%; background: #fff; border: 2px solid #101619; }
+.nw, .sw { left: 0; } .ne, .se { left: 100%; } .nw, .ne { top: 0; } .sw, .se { top: 100%; } .nw, .se { cursor: nwse-resize; } .ne, .sw { cursor: nesw-resize; } .start, .tip { cursor: move; }
+.pin.on.box .badge { translate: 6px 6px; } .pin.on.arrow .badge { translate: 8px 8px; }
+.gone { position: absolute; right: -8px; top: 12px; width: 17px; height: 17px; border-radius: 50%; display: grid; place-items: center; background: #101619; color: #fff; z-index: 1; } .pin.box .gone { right: 6px; top: 6px; }
+.told { position: absolute; right: 8px; top: 8px; display: none; align-items: center; gap: 6px; max-width: calc(100% - 16px); padding: 4px 9px; border-radius: 6px; background: rgb(8 12 14 / .78); color: #fff; font-size: 12px; line-height: 1.4; cursor: default; } .told.on { display: flex; }
+.told .tool { min-width: 20px; height: 20px; } .told .tool:hover { background: rgb(255 255 255 / .2); color: #fff; }
+.caption { counter-reset: mark; } .pmark { counter-increment: mark; position: relative; padding: 2px 0 2px 24px; font-size: 13px; line-height: 1.45; color: var(--ink); } .ptext + .pmark { margin-top: 5px; }
+.pmark::after { content: counter(mark); position: absolute; left: 0; top: 3px; width: 17px; height: 17px; border-radius: 9px; background: var(--pin); color: #101619; font: 700 11px/17px -apple-system; text-align: center; } .pmark.empty::before { left: 24px; }
 
 /* Diagrams */
 .diagrams { margin-bottom: 26px; } .diagrams > .diagram { margin-bottom: 12px; }
@@ -187,6 +206,7 @@ body.covered { overflow: hidden; } .covered .body { container-type: normal; }
 .edge { position: absolute; display: flex; align-items: center; justify-content: center; border-radius: 4px; color: var(--muted); background: var(--raised); opacity: 0; pointer-events: none; z-index: 4; } .edge.on { opacity: 1; pointer-events: auto; } .edge:hover { color: var(--ink); }
 .bubble { position: absolute; display: flex; gap: 1px; padding: 4px; border-radius: 10px; background: color-mix(in srgb, var(--surface) 82%, transparent); -webkit-backdrop-filter: blur(22px) saturate(1.6); backdrop-filter: blur(22px) saturate(1.6); box-shadow: 0 0 0 .5px var(--line), 0 1px 3px rgb(16 26 32 / .14), 0 10px 28px rgb(16 26 32 / .16); opacity: 0; pointer-events: none; z-index: 10; font-size: 13px; } .bubble.on { opacity: 1; pointer-events: auto; }
 .tool.on { background: var(--raised); color: var(--signal); } .bubble code { background: none; font-size: 11px; } .bubble input { width: 220px; border: 0; outline: 0; background: none; color: var(--ink); font: 12.5px -apple-system; padding: 0 8px; }
+.bubble textarea { width: 260px; border: 0; outline: 0; resize: none; background: none; color: var(--ink); font: 13px/1.5 -apple-system; padding: 3px 8px; } .bubble.wide { align-items: flex-end; } .bubble .note { max-width: 280px; padding: 4px 8px; line-height: 1.45; white-space: pre-wrap; user-select: text; -webkit-user-select: text; } .bubble .gap { align-self: center; }
 .widget { font-size: 12px; color: var(--muted); clear: both; } .busy { display: flex; align-items: center; gap: 7px; padding: 4px 0; user-select: none; } .error { color: var(--bad); display: flex; align-items: center; gap: 4px; }
 .spinner { width: 11px; height: 11px; border-radius: 50%; border: 1.5px solid var(--line); border-top-color: var(--muted); animation: turn .8s linear infinite; } @keyframes turn { to { rotate: 360deg; } }
 .suggest { background: var(--canvas); border-radius: 10px; padding: 16px; margin-top: 10px !important; } .suggest .head { font-weight: 500; margin-bottom: 8px; } .suggestion { font-size: 14px; color: var(--ink); } .suggestion > * { margin-bottom: 10px; }

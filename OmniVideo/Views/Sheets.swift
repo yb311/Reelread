@@ -1,3 +1,4 @@
+import AVFoundation
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -5,6 +6,7 @@ import UniformTypeIdentifiers
 struct ImportSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(AppSettings.self) private var settings
+    @Environment(Processor.self) private var processor
     @Environment(\.dismiss) private var dismiss
     @State private var rows: [Row]
     @State private var chosen: Set<URL> = []
@@ -13,6 +15,7 @@ struct ImportSheet: View {
         var url: URL
         var mode: ProcessingMode?
         var watches = false
+        var duration: Double?
         var isVideo: Bool { UTType(filenameExtension: url.pathExtension)?.conforms(to: .audio) != true }
         var id: URL { url }
     }
@@ -47,6 +50,8 @@ struct ImportSheet: View {
             }
             .alternatingRowBackgrounds(.disabled)
             .frame(height: 270)
+            Text(price).font(.system(size: 12.5)).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
+                .help(L("按视频长度和现在选的模型估算，不含翻译。AI 写多写少会让实际花费上下浮动。"))
             HStack {
                 Toggle(L("每次导入都询问"), isOn: $settings.askOnImport)
                 Spacer()
@@ -61,6 +66,29 @@ struct ImportSheet: View {
         .buttonStyle(.soft)
         .padding(24).frame(width: 700).background(Theme.surface)
         .onAppear { for i in rows.indices { rows[i].mode = settings.defaultMode; rows[i].watches = settings.watchesVideos && rows[i].isVideo } }
+        .task {
+            for i in rows.indices {
+                let length = try? await AVURLAsset(url: rows[i].url).load(.duration).seconds
+                if Task.isCancelled { return }
+                rows[i].duration = length.flatMap { $0.isFinite ? $0 : nil } ?? 0
+            }
+        }
+    }
+
+    /// What it will cost, before anything is sent.
+    private var price: String {
+        let chosen = rows.filter { $0.mode != nil }
+        guard !chosen.isEmpty else { return " " }
+        guard chosen.allSatisfy({ $0.duration != nil }) else { return L("正在估算花费…") }
+        let total = chosen.reduce(CostEstimate()) { $0 + processor.estimate($1.duration ?? 0, hasVideo: $1.isVideo, mode: $1.mode!, watches: $1.watches) }
+        var parts: [String] = []
+        if total.dollars > 0 { parts.append(L("预计约花 %@", Price.text(total.dollars))) }
+        if !total.unknown.isEmpty { parts.append(L("%@ 按它自己的价格收费", total.unknown.sorted().joined(separator: ", "))) }
+        if parts.isEmpty { parts.append(L("都在这台 Mac 上处理，不花钱")) }
+        // Formats only converted later do not tell their length yet.
+        let silent = chosen.count { $0.duration == 0 }
+        if silent > 0 { parts.append(L("有 %d 个读不出时长，没算在内", silent)) }
+        return parts.joined(separator: " · ")
     }
 
     private func apply(_ mode: ProcessingMode?) {
@@ -143,7 +171,7 @@ struct ExportSheet: View {
         .onAppear {
             for item in items {
                 var set = Set<ExportOutput>()
-                if (try? library.db.note(item.id)) != nil { set.formUnion([.notesPDF, .notesMarkdown, .notesJSON]) }
+                if (try? library.db.note(item.id)) != nil { set.formUnion(ExportOutput.allCases.filter(\.needsNotes)) }
                 if let lines = try? library.db.lines(item.id), !lines.isEmpty {
                     set.formUnion([.subtitles, .text])
                     if lines.contains(where: { !$0.translation.isEmpty }) { isTranslated = true }
@@ -194,12 +222,15 @@ struct ExportSheet: View {
 
 struct SettingsView: View {
     @Environment(AppSettings.self) private var settings
+    @Environment(Updater.self) private var updater
 
     var body: some View {
         TabView {
             Tab("AI", systemImage: "sparkle") { AISettings() }
             Tab(L("生成"), systemImage: "wand.and.rays") { generation }
             Tab(L("外观"), systemImage: "circle.lefthalf.filled") { appearance }
+            Tab(L("花费"), systemImage: "dollarsign.circle") { CostSettings() }
+            Tab(L("备份"), systemImage: "icloud") { BackupSettings() }
         }
         .buttonStyle(.smallSoft)
         .frame(width: 560)
@@ -214,6 +245,7 @@ struct SettingsView: View {
                     Text(L("与界面相同")).tag("auto")
                     ForEach(AppSettings.noteLanguages, id: \.self) { Text(AppSettings.name($0)).tag($0) }
                 }
+                Toggle(L("在截图上标出重要的地方"), isOn: $settings.marksStills)
             }
             Section(L("字幕翻译")) {
                 Toggle(L("自动翻译其他语言的字幕"), isOn: $settings.translatesSubtitles)
@@ -241,12 +273,30 @@ struct SettingsView: View {
 
     private var appearance: some View {
         @Bindable var settings = settings
+        @Bindable var updater = updater
         return Form {
-            Picker(L("主题"), selection: $settings.theme) { ForEach(ThemeSetting.allCases) { Text($0.title).tag($0) } }
-            Picker(L("界面语言"), selection: $settings.language) { ForEach(AppLanguage.allCases) { Text($0.title).tag($0) } }
-            Toggle(L("播放时显示字幕"), isOn: $settings.showCaptions)
-            Picker(L("有译文时显示"), selection: $settings.captionContent) { ForEach(Subtitles.Content.allCases) { Text($0.title).tag($0) } }
-            LabeledContent(L("字幕大小")) { Slider(value: $settings.captionSize, in: 13...32, step: 1).frame(width: 200) }
+            Section {
+                Picker(L("主题"), selection: $settings.theme) { ForEach(ThemeSetting.allCases) { Text($0.title).tag($0) } }
+                Picker(L("界面语言"), selection: $settings.language) { ForEach(AppLanguage.allCases) { Text($0.title).tag($0) } }
+                Toggle(L("播放时显示字幕"), isOn: $settings.showCaptions)
+                Picker(L("有译文时显示"), selection: $settings.captionContent) { ForEach(Subtitles.Content.allCases) { Text($0.title).tag($0) } }
+                LabeledContent(L("字幕大小")) { Slider(value: $settings.captionSize, in: 13...32, step: 1).frame(width: 200) }
+            }
+            if Updater.isPossible {
+                Section(L("更新")) {
+                    Toggle(L("自动更新"), isOn: $updater.isAutomatic)
+                    HStack(spacing: 10) {
+                        Text(L("版本 %@", Updater.version))
+                        Spacer()
+                        if let version = updater.ready {
+                            Text(L("%@ 已下载好，退出后换上", version)).foregroundStyle(Theme.muted)
+                            Button(L("重新打开")) { updater.reopen() }
+                        } else {
+                            Button(L("检查更新…")) { updater.check() }
+                        }
+                    }
+                }
+            }
         }
         .formStyle(.grouped)
     }

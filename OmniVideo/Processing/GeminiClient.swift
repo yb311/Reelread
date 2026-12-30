@@ -16,14 +16,8 @@ enum GeminiModel: String, CaseIterable, Identifiable, Sendable {
 }
 
 extension GeminiModel {
-    /// US dollars per million input tokens, as published by Google in December 2026 for 2027.
-    /// Only for estimates.
-    var inputPrice: Double {
-        switch self {
-        case .hydrogen, .flash: 1.5
-        case .flashLite: 0.3
-        }
-    }
+    /// US dollars per million input tokens. Only for estimates.
+    var inputPrice: Double { Price.of(rawValue)?.input ?? 0 }
 }
 
 struct GeminiFile: Sendable {
@@ -142,6 +136,11 @@ struct GeminiClient: AIClient {
             if let delete = try? request(path, method: "DELETE", timeout: 20) {
                 Task.detached { _ = try? await send(delete, attempts: 1) }
             }
+            if let used = job["usage"] as? [String: Any] {
+                func count(_ name: String) -> Int { (used[name] as? NSNumber)?.intValue ?? 0 }
+                Meter.add(Usage(provider: transport.provider, model: job["model"] as? String ?? "", input: count("total_input_tokens") + count("total_tool_use_tokens"),
+                                cached: count("total_cached_tokens"), output: count("total_output_tokens") + count("total_thought_tokens")))
+            }
             let text = Self.outputText(job)
             // `incomplete` means the output limit was reached; what was produced is still usable.
             if status == "completed" || status == "incomplete" {
@@ -177,7 +176,11 @@ struct GeminiClient: AIClient {
         ]
         if let system { body["systemInstruction"] = ["parts": [["text": system]]] }
         let (data, _) = try await send(request("/v1beta/models/\(model):generateContent", method: "POST", json: body, timeout: 300), attempts: 3)
-        let candidates = try object(data)["candidates"] as? [[String: Any]]
+        let answer = try object(data), candidates = answer["candidates"] as? [[String: Any]]
+        if let used = answer["usageMetadata"] as? [String: Any] {
+            func count(_ name: String) -> Int { (used[name] as? NSNumber)?.intValue ?? 0 }
+            Meter.add(Usage(provider: transport.provider, model: model, input: count("promptTokenCount"), cached: count("cachedContentTokenCount"), output: count("candidatesTokenCount") + count("thoughtsTokenCount")))
+        }
         let parts = (candidates?.first?["content"] as? [String: Any])?["parts"] as? [[String: Any]] ?? []
         let text = parts.filter { $0["thought"] as? Bool != true }.compactMap { $0["text"] as? String }.joined()
             .trimmingCharacters(in: .whitespacesAndNewlines)

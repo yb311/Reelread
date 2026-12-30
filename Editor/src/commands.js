@@ -141,6 +141,21 @@ export function removeBlock(view, pos) {
   view.dispatch(tr); view.focus()
 }
 
+// MARK: What is pointed out in a picture
+
+/// Adds a mark to the still at `pos`, or puts `marks` in the place of all.
+export function addMark(view, pos, kind) {
+  const still = view.state.doc.nodeAt(pos), at = pos + still.nodeSize - 1, n = (still.childCount - 2) % 4 * .06
+  const shape = kind === "box" ? { x: .3 + n, y: .3 + n, w: .4, h: .4 } : { x: .25 + n, y: .75 - n, w: .22, h: -.22 }
+  const tr = view.state.tr.insert(at, N.pmark.create({ kind, ...shape }))
+  go(view, tr.setSelection(TextSelection.create(tr.doc, at + 1)))
+}
+export function setMarks(view, pos, marks) {
+  const still = view.state.doc.nodeAt(pos), from = pos + 1 + still.child(0).nodeSize + still.child(1).nodeSize
+  view.dispatch(view.state.tr.replaceWith(from, pos + still.nodeSize - 1, marks))
+}
+export const markAt = (doc, pos, i) => { let at = pos + 1; for (let n = 0; n < i + 2; n++) at += doc.nodeAt(pos).child(n).nodeSize; return at }
+
 // MARK: Diagrams
 
 const newItem = (label = "", mark = "", children) =>
@@ -340,7 +355,7 @@ export const enter = plain((state, dispatch, view) => {
   if (type === N.stitle) { const at = $head.after(); go(view, state.doc.nodeAt(at)?.type === N.paragraph && isEmpty(state.doc.nodeAt(at)) ? cursorIn(state.tr, at + 1) : cursorIn(state.tr.insert(at, N.paragraph.create()), at + 1)); return true }
   if (type === N.ctitle) { go(view, cursorIn(state.tr, $head.after() + 1)); return true }
   if (type === N.ptitle) { go(view, cursorIn(state.tr, $head.after() + 1)); return true }
-  if (type === N.ptext) return exit(view, around($head, N.still).pos)
+  if (type === N.ptext || type === N.pmark) return exit(view, around($head, N.still).pos)
   if (type === N.highlight || type === N.task) {
     if (isEmpty(node)) { removeBlock(view, $head.before()); return true }
     const tr = state.tr.deleteSelection(), at = tr.selection.from
@@ -388,6 +403,7 @@ export const backspace = plain((state, dispatch, view) => {
   if (box && node.type === N.paragraph && $head.index(box.depth) === (box.node.type === N.callout ? 1 : 0)) { turnInto(view, box.pos, "paragraph", 0); return true }
   if (node.type === N.code) { if (isEmpty(node)) { const tr = state.tr.replaceWith(at, at + node.nodeSize, N.paragraph.create()); go(view, cursorIn(tr, at + 1)) } return true }
   if (node.type === N.snippet) return true
+  if (node.type === N.pmark) { if (isEmpty(node)) go(view, cursorIn(state.tr.delete(at, at + node.nodeSize), at, true)); return true }
   if (isInTable(state)) return true
   // An empty paragraph below a picture just goes away.
   if (node.type === N.paragraph && $head.depth === 2) {

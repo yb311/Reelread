@@ -19,6 +19,11 @@ struct AILimits: Sendable {
     /// Small models do not always know when to stop: given a form that allows it, they go on with
     /// empty sections until they are cut off. Their form sets an end, see `StrictSchema.bounded`.
     var needsBounds = false
+    /// The same models write better notes one section at a time.
+    var writesSectionBySection: Bool { needsBounds }
+
+    /// They also see things in a picture that are not there. With nobody asking, a wrong mark is worse than none.
+    var marksByItself: Bool { seesPictures && !needsBounds }
 
     static let gemini = AILimits(needsReminder: false)
     /// Requests above 272,000 tokens cost twice as much.

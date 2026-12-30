@@ -40,7 +40,7 @@ extension NoteSection {
     static func plain(_ body: String) -> String {
         body.components(separatedBy: "\n").compactMap { line in
             if let placed = Placed(line) { return placed.caption.isEmpty ? nil : placed.caption }
-            return line.replacing(/^\s*>\s*\[!(.*?)\]\s*/) { $0.1 + " " }
+            return Marker.plain(line.replacing(/^\s*>\s*\[!(.*?)\]\s*/) { $0.1 + " " })
         }.joined(separator: "\n")
     }
 
@@ -91,6 +91,8 @@ struct NoteStyle {
     /// Notes may open with a large sentence; in answers "##" is only a heading.
     var hasLeads = false
     var isPrint = false
+    /// What is pointed out in the stills, by their name in the text.
+    var marks: [String: [StillMark]] = [:]
 
     static func screen(_ size: CGFloat) -> NoteStyle { .init(size: size, ink: Theme.ink, muted: Theme.muted, line: Theme.line, fill: Theme.canvas) }
     static let print = NoteStyle(size: 11, ink: .black, muted: Color(white: 0.4), line: Color(white: 0.8), fill: Color(white: 0.95), hasLeads: true, isPrint: true)
@@ -151,12 +153,13 @@ extension NoteRow {
     /// After the last sentence that ends before `limit`. Bold text is not torn apart.
     static func split(_ text: String, at limit: Double) -> (String, String)? {
         var length = 0.0, stars = 0, cut: String.Index?
+        let marked = Marker.ranges(text)
         for i in text.indices {
             let c = text[i], next = text.index(after: i)
             length += MarkdownText.width(c)
             if length > limit { break }
             if c == "*" { stars += 1 }
-            guard stars % 4 == 0, next < text.endIndex else { continue }
+            guard stars % 4 == 0, next < text.endIndex, !marked.contains(where: { $0.contains(i) }) else { continue }
             if "。！？".contains(c), !"”’」』）*".contains(text[next]) { cut = next }
             else if ".!?".contains(c), text[next] == " " { cut = next }
         }
@@ -198,9 +201,29 @@ private struct PlacedView: View {
                     let parts = placed.parts
                     if !parts.title.isEmpty { Text(parts.title).font(.system(size: style.size, weight: .semibold)).foregroundStyle(style.ink).padding(.top, 2) }
                     if !parts.text.isEmpty { Text(parts.text).font(.system(size: style.size - 1.5)).lineSpacing(style.size * 0.2).foregroundStyle(style.muted) }
+                    MarkLegend(marks: style.marks[placed.ref] ?? [], size: style.size - 1.5, ink: style.ink)
                 }
             }
             .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+/// What the numbers in a still stand for.
+struct MarkLegend: View {
+    let marks: [StillMark]
+    let size: CGFloat
+    let ink: Color
+
+    var body: some View {
+        ForEach(Array(marks.enumerated()), id: \.offset) { n, mark in
+            if !mark.text.isEmpty {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text("\(n + 1)").font(.system(size: size - 2, weight: .bold)).foregroundStyle(.black)
+                        .frame(width: size + 3, height: size + 3).background(Color(cgColor: MarkedStill.color), in: .circle)
+                    Text(mark.text).font(.system(size: size)).lineSpacing(size * 0.2).foregroundStyle(ink)
+                }
+            }
         }
     }
 }
@@ -211,7 +234,7 @@ struct BlockView: View {
     var draw: DrawPlaced?
 
     private func text(_ s: String, size: CGFloat? = nil, _ weight: Font.Weight = .regular, spacing: CGFloat = 0) -> some View {
-        Text(MarkdownText.inline(s)).font(.system(size: size ?? style.size, weight: weight)).lineSpacing(spacing).foregroundStyle(style.ink)
+        Text(MarkdownText.shown(s)).font(.system(size: size ?? style.size, weight: weight)).lineSpacing(spacing).foregroundStyle(style.ink)
     }
 
     @ViewBuilder var body: some View {

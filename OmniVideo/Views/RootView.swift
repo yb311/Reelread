@@ -48,6 +48,7 @@ struct RootView: View {
         } message: {
             Text(L("会删除 %d 个视频的笔记、字幕和截图。原视频文件不受影响。", model.pendingRemoval?.count ?? 0))
         }
+        .alert(L("没有录成"), isPresented: Binding { model.recorder.error != nil } set: { if !$0 { model.recorder.error = nil } }) {} message: { Text(model.recorder.error ?? "") }
         .alert(L("提示"), isPresented: Binding { model.notice != nil || library.notice != nil } set: { if !$0 { model.notice = nil; library.notice = nil } }) {} message: { Text(model.notice ?? library.notice ?? "") }
         .alert(L("出了点问题"), isPresented: Binding { library.problem != nil } set: { if !$0 { library.problem = nil } }) {} message: { Text(library.problem ?? "") }
     }
@@ -125,7 +126,7 @@ struct Sidebar: View {
                 .padding(.bottom, 12)
             }
             .scrollBounceBehavior(.basedOnSize)
-            VStack(spacing: 8) { DownloadPanel(); QueuePanel() }.padding(.vertical, 4)
+            VStack(spacing: 8) { RecordPanel(); DownloadPanel(); QueuePanel() }.padding(.vertical, 4)
         }
         .padding(.leading, 4)
         .alert(naming?.id == "" ? L("新建文件夹") : L("重命名文件夹"), isPresented: Binding { naming != nil } set: { if !$0 { naming = nil } }) {
