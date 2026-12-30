@@ -1,6 +1,6 @@
 #!/bin/bash
 # Builds, signs, notarizes and packs Reelread, with the feed that copies in use look at for updates.
-# GitHub runs this after every push to main (.github/workflows/mac.yml). By hand:
+# GitHub runs this after every push to main (.github/workflows/release.yml). By hand:
 #   VERSION=0.1.7 BUILD=7 Scripts/release.sh
 # From the environment:
 #   UPDATE_KEY        signs the update (needed)
@@ -15,7 +15,7 @@ cd "$(dirname "$0")/.."
 IDENTITY=${SIGNING_IDENTITY:--}
 CONFIGURATION=${CONFIGURATION:-Release}
 SHIP=${SHIP:-$PWD/build/ship} OUT=${OUT:-$PWD/build/ship/out}
-DOWNLOADS=https://github.com/yb311/OmniVideo-AI/releases/download
+DOWNLOADS=https://github.com/yb311/Reelread/releases/download
 rm -rf "$OUT"; mkdir -p "$OUT" "$SHIP"
 
 echo "Building $VERSION ($BUILD)"

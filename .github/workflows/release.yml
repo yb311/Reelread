@@ -1,0 +1,93 @@
+# Every push to main that changes the app is tested, built, signed, checked by Apple and published.
+# Copies in use find it within hours. `Scripts/setup-release.sh` stores the keys this needs, once.
+name: Release
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md", LICENSE]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: release
+  cancel-in-progress: false
+env:
+  DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+jobs:
+  test:
+    if: github.ref == 'refs/heads/main'
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Test
+        run: |
+          python3 Scripts/check-translations.py
+          xcodebuild -project OmniVideo.xcodeproj -scheme OmniVideo -derivedDataPath build/test test \
+            -test-timeouts-enabled YES -default-test-execution-time-allowance 600 -skip-testing:OmniVideoTests/LiveTests \
+            > tests.log 2>&1 || { grep -E "error:|failed|\*\* " tests.log | sort -u | head -40; exit 1; }
+          grep -E "Executed" tests.log | tail -1
+
+  release:
+    needs: test
+    runs-on: macos-15
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Are the keys there?
+        id: keys
+        env:
+          UPDATE_KEY: ${{ secrets.UPDATE_KEY }}
+        run: |
+          if [ -n "$UPDATE_KEY" ]; then echo "found=yes" >> "$GITHUB_OUTPUT"
+          else echo "::warning::Tested, but not published: run Scripts/setup-release.sh once."; fi
+
+      - name: Open the certificate
+        if: steps.keys.outputs.found == 'yes'
+        env:
+          SIGNING_CERTIFICATE: ${{ secrets.SIGNING_CERTIFICATE }}
+          SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
+        run: |
+          keychain=$RUNNER_TEMP/signing.keychain-db password=$(uuidgen)
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 7200 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          base64 -D <<< "$SIGNING_CERTIFICATE" > "$RUNNER_TEMP/signing.p12"
+          security import "$RUNNER_TEMP/signing.p12" -k "$keychain" -P "$SIGNING_PASSWORD" -T /usr/bin/codesign
+          rm "$RUNNER_TEMP/signing.p12"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" > /dev/null
+          security list-keychains -d user -s "$keychain" login.keychain-db
+
+      - name: Build, sign and have it checked by Apple
+        if: steps.keys.outputs.found == 'yes'
+        env:
+          VERSION: 0.1.${{ github.run_number }}
+          BUILD: ${{ github.run_number }}
+          UPDATE_KEY: ${{ secrets.UPDATE_KEY }}
+          SIGNING_IDENTITY: ${{ secrets.SIGNING_IDENTITY }}
+          SIGNING_TEAM: ${{ secrets.SIGNING_TEAM }}
+          NOTARY_APPLE_ID: ${{ secrets.NOTARY_APPLE_ID }}
+          NOTARY_PASSWORD: ${{ secrets.NOTARY_PASSWORD }}
+        run: |
+          [ "${SIGNING_IDENTITY:--}" != - ] || { echo "::error::No signing identity."; exit 1; }
+          Scripts/release.sh
+
+      - name: Publish
+        if: steps.keys.outputs.found == 'yes'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: v0.1.${{ github.run_number }}
+        # Copies in use look for the archive as soon as the release is out, so everything is there before.
+        run: |
+          gh release view "$VERSION" > /dev/null 2>&1 || gh release create "$VERSION" --target "$GITHUB_SHA" --draft --title "Reelread ${VERSION#v}" \
+            --notes "Unzip Reelread.zip and move Reelread to your Applications folder. Needs macOS 15 and Apple silicon."
+          gh release upload "$VERSION" build/ship/out/Reelread.zip build/ship/out/appcast.xml --clobber
+          gh release edit "$VERSION" --draft=false --latest
+
+      - name: Put the certificate away
+        if: always() && steps.keys.outputs.found == 'yes'
+        run: security delete-keychain "$RUNNER_TEMP/signing.keychain-db" || true

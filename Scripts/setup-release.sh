@@ -3,7 +3,7 @@
 # 密码只在这里输入，直接加密存进 GitHub，不写进任何文件。
 set -euo pipefail
 cd "$(dirname "$0")/.."
-SOURCE=yb311/OmniVideo-AI
+SOURCE=yb311/Reelread
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 say() { printf '\n\033[1m%s\033[0m\n' "$1"; }
 yes() { local answer; read -r -p "$1 (y/n) " answer; [ "$answer" = y ]; }
@@ -59,3 +59,4 @@ fi
 printf %s "$key" | secret UPDATE_KEY
 
 say "好了。以后推送到 main，新版会自动发布到 https://github.com/$SOURCE/releases"
+if yes "现在就发第一版吗？"; then gh workflow run release.yml --repo "$SOURCE"; echo "已经开始，进度在 https://github.com/$SOURCE/actions"; fi

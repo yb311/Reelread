@@ -26,7 +26,7 @@
 		<string>es</string>
 	</array>
 	<key>SUFeedURL</key>
-	<string>https://github.com/yb311/OmniVideo-AI/releases/latest/download/appcast.xml</string>
+	<string>https://github.com/yb311/Reelread/releases/latest/download/appcast.xml</string>
 	<key>SUEnableAutomaticChecks</key>
 	<true/>
 	<key>SUAutomaticallyUpdate</key>

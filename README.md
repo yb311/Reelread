@@ -1,8 +1,10 @@
-# Reelread for Mac
+# Reelread
 
 A native Mac app that turns any video or recording into illustrated notes, subtitles and a
-library where every spoken word and every picture can be searched. The website in the rest of
-this repository is separate; the app shares no code with it.
+library where every spoken word and every picture can be searched. It works with Gemini, OpenAI,
+Ollama, LM Studio and others, or with models that run on the Mac itself.
+
+Finished versions are under [Releases](https://github.com/yb311/Reelread/releases). They need macOS 15 and Apple silicon.
 
 ## Build
 
@@ -29,9 +31,9 @@ xcodebuild -project OmniVideo.xcodeproj -scheme OmniVideo -configuration Release
 
 ## Releases and updates
 
-Every push to `main` that changes the app makes a release (`.github/workflows/mac.yml`): GitHub tests it, builds it,
+Every push to `main` that changes the app makes a release (`.github/workflows/release.yml`): GitHub tests it, builds it,
 signs it, has Apple check it and publishes it as version 0.1.<number of the run> under
-[Releases](https://github.com/yb311/OmniVideo-AI/releases).
+[Releases](https://github.com/yb311/Reelread/releases).
 Copies in use look there every six hours (`Support/Updater.swift`, with [Sparkle](https://sparkle-project.org)), fetch a new
 version quietly and change to it when they quit. They only accept what is signed with the update key.
 
@@ -208,3 +210,9 @@ Debug builds read these variables, which release builds do not contain:
 - `OMNI_MODELS`: folder of models that are already there
 - `OMNI_MEMORY`: memory in GB of the Mac to pretend to be
 - `OMNI_STEPS`: file with steps to perform and pictures to take, see `App/DebugDriver.swift`
+
+## License
+
+[MIT](LICENSE). The app also contains FFmpeg, dav1d, llama.cpp, WhisperKit, Sparkle, ProseMirror and other software under
+their own licenses, see [Tools/Licenses.txt](Tools/Licenses.txt), [Tools/EngineLicenses.txt](Tools/EngineLicenses.txt) and
+[EditorLicenses.txt](OmniVideo/Resources/EditorLicenses.txt).
