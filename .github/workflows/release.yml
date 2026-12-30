@@ -27,6 +27,9 @@ jobs:
       # Without the three that work through hours of video, which takes the Macs at GitHub too long. Run those before a push:
       # README.md, "Build".
       - name: Test
+        env:
+          # A single thread for all tasks, so that a task which blocks it shows here and not on somebody's Mac.
+          TEST_RUNNER_LIBDISPATCH_COOPERATIVE_POOL_STRICT: 1
         run: |
           python3 Scripts/check-translations.py
           failed=0

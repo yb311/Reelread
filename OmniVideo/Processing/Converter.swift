@@ -87,15 +87,15 @@ enum Converter {
         defer { NotificationCenter.default.removeObserver(quitting) }
         try process.run()
         let detail = await withTaskCancellationHandler {
-            async let text = Task.detached { String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self) }.value
-            await Task.detached {
+            async let text = Waiting.run { String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self) }
+            await Waiting.run {
                 while case let data = output.fileHandleForReading.availableData, !data.isEmpty {
                     for line in String(decoding: data, as: UTF8.self).split(separator: "\n") where line.hasPrefix("out_time_us=") {
                         if let time = Double(line.dropFirst(12)), duration > 0 { progress(min(1, max(0, time / 1_000_000 / duration))) }
                     }
                 }
                 process.waitUntilExit()
-            }.value
+            }
             return await text
         } onCancel: { process.terminate() }
         try Task.checkCancellation()

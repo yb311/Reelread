@@ -938,7 +938,7 @@ final class Processor {
         func progress(_ until: Double) { report(id, L("整理笔记"), 0.76 + 0.13 * until / duration) }
 
         progress(draft.until)
-        let judged = limits.seesPictures ? await Task.detached(priority: .userInitiated) { StillSelector.candidates(frames, screen: screen, speech: lines, directory: directory, from: 0) }.value : []
+        let judged = limits.seesPictures ? await Waiting.run { StillSelector.candidates(frames, screen: screen, speech: lines, directory: directory, from: 0) } : []
         while draft.until < duration - 0.3 {
             guard let item = library.item(id) else { throw CancellationError() }
             try Task.checkCancellation()
@@ -1003,7 +1003,7 @@ final class Processor {
         let frames = try db.frames(id).filter { !$0.isCaptured && $0.time >= start && ($0.time < end || end >= duration) }
         guard !frames.isEmpty else { return [] }
         let screen = try db.screen(id).filter { $0.end > start && $0.start < end }
-        let all = await Task.detached(priority: .userInitiated) { StillSelector.candidates(frames, screen: screen, speech: lines, directory: directory, from: start) }.value
+        let all = await Waiting.run { StillSelector.candidates(frames, screen: screen, speech: lines, directory: directory, from: start) }
         try Task.checkCancellation()
         let limit = ai.limits.stills
         guard all.count > min(StillSelector.fewEnough, ai.limits.stills) else { return all.map { ChosenStill(id: $0.frame.id, isDetailed: $0.isDetailed) } }

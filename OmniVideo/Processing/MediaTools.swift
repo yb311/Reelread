@@ -63,7 +63,7 @@ enum MediaTools {
     static func convert(_ url: URL, to directory: URL, name: String, progress: @escaping @Sendable (Double) -> Void = { _ in }) async throws -> URL {
         if let audio = try? AVAudioFile(forReading: url), audio.length > 0 {
             let output = directory.appendingPathComponent("\(name).m4a")
-            try await Task.detached { try transcodeAudio(audio, to: output) }.value
+            try await Waiting.run { try transcodeAudio(audio, to: output) }
             return output
         }
         let output = directory.appendingPathComponent("\(name).mp4")
@@ -285,7 +285,7 @@ enum MediaTools {
         let isLast = duration - start <= length + search * 3
         let wanted = isLast ? duration - start : length + search
 
-        return try await Task.detached {
+        return try await Waiting.run {
             let reader = try AVAssetReader(asset: asset)
             reader.timeRange = CMTimeRange(start: CMTime(seconds: start, preferredTimescale: 48000),
                                            duration: CMTime(seconds: wanted, preferredTimescale: 48000))
@@ -299,7 +299,6 @@ enum MediaTools {
             var samples: [Float] = []
             samples.reserveCapacity(Int(wanted * sampleRate))
             while let buffer = trackOutput.copyNextSampleBuffer() {
-                try Task.checkCancellation()
                 guard let block = CMSampleBufferGetDataBuffer(buffer) else { continue }
                 let count = CMBlockBufferGetDataLength(block) / MemoryLayout<Float>.size
                 let old = samples.count
@@ -317,13 +316,13 @@ enum MediaTools {
             }
             let end = isLast ? duration : start + Double(samples.count) / sampleRate
             return Sound(samples: samples, start: start, end: end, isSilent: peakLoudness(samples[...]) < 0.0015)
-        }.value
+        }
     }
 
     /// The same as a small file, for uploading.
     static func audioChunk(from url: URL, start: Double, length: Double, duration: Double, to output: URL) async throws -> AudioChunk? {
         guard let sound = try await sound(from: url, start: start, length: length, duration: duration) else { return nil }
-        return try await Task.detached {
+        return try await Waiting.run {
             let samples = sound.samples, count = samples.count
             try? FileManager.default.removeItem(at: output)
             do {
@@ -343,7 +342,7 @@ enum MediaTools {
                 }
             }
             return AudioChunk(url: output, start: start, end: sound.end, isSilent: sound.isSilent)
-        }.value
+        }
     }
 
     /// Stretches of speech of about 10 to 25 seconds, cut at pauses. Longer silences are left out.

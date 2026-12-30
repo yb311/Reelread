@@ -62,7 +62,7 @@ enum ScreenReader {
                     last = cells
                     if running == 3, let (n, lines) = try await group.next() { samples[n].lines = lines; running -= 1 }
                     let index = samples.count - 1
-                    group.addTask(priority: .utility) { (index, recognize(image, languages: languages)) }
+                    group.addTask(priority: .utility) { (index, await recognize(image, languages: languages)) }
                     running += 1
                 }
                 if samples.count % 10 == 0 { progress(Double(samples.count) / Double(times.count)) }
@@ -99,7 +99,7 @@ enum ScreenReader {
         for await result in generator.images(for: times) {
             try Task.checkCancellation()
             guard case .success(_, let image, _) = result else { continue }
-            for line in recognize(image, languages: all) where line.confidence >= 0.3 {
+            for line in await recognize(image, languages: all) where line.confidence >= 0.3 {
                 let count = line.text.unicodeScalars.filter(isAsian).count
                 // Drawings are misread as short runs of a few characters repeated over and over.
                 if count > 0, Set(line.text).count >= 4 { asian += count }
@@ -112,7 +112,7 @@ enum ScreenReader {
     private static func isAsian(_ c: Unicode.Scalar) -> Bool { c.value >= 0x2E80 && c.properties.isAlphabetic }
 
     /// Requests time out now and then while the Neural Engine is busy with speech. That is not the
-    /// same as finding nothing, so they are made again.
+    /// same as finding nothing, so they are made again. Only to be called through `Waiting`.
     static func perform(_ requests: [VNRequest], on image: CGImage) {
         for attempt in 0..<6 {
             if attempt > 0 { Thread.sleep(forTimeInterval: 0.3 * Double(attempt)) }
@@ -120,8 +120,8 @@ enum ScreenReader {
         }
     }
 
-    static func recognize(_ image: CGImage, languages: [String]) -> [Found] {
-        autoreleasepool {
+    static func recognize(_ image: CGImage, languages: [String]) async -> [Found] {
+        await Waiting.run(.utility) { autoreleasepool {
             let request = VNRecognizeTextRequest()
             request.recognitionLevel = .accurate
             request.recognitionLanguages = languages
@@ -139,7 +139,7 @@ enum ScreenReader {
                 if text.count > 3, Set(text).count < 3, !text.contains(where: \.isNumber) { return nil }
                 return Found(text: text, confidence: best.confidence, place: ((1 - result.boundingBox.maxY) * 30).rounded() * 10 + result.boundingBox.minX)
             }
-        }
+        } }
     }
 
     /// Marks at either end that belong to the drawing, such as the dot of a town on a map.
