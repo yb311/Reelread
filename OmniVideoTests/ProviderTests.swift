@@ -438,7 +438,7 @@ final class ProviderTests: XCTestCase {
     func testTheModelFollowsTheMemory() throws {
         XCTAssertNil(Machine(chip: "", memory: 8).writer)
         XCTAssertEqual([16, 18, 24, 32, 128].map { Machine(chip: "", memory: $0).writer }, [.gemmaE4B, .gemmaE4B, .gemma12B, .gemma26B, .gemma26B])
-        XCTAssertGreaterThan(Machine.current.memory, 7)
+        XCTAssertGreaterThanOrEqual(Machine.current.memory, 7, "the smallest are the ones at GitHub")
         for model in LocalModel.allCases {
             XCTAssertGreaterThan(model.size, 1_000_000)
             XCTAssertTrue(model.files.allSatisfy { $0.sha256.count == 64 && $0.revision.count == 40 && !$0.name.contains("..") })

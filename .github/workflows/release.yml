@@ -14,20 +14,42 @@ concurrency:
 env:
   DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
 jobs:
+  # Side by side, because the long recordings take most of the time.
   test:
     if: github.ref == 'refs/heads/main'
     runs-on: macos-15
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: parts
+            tests: -only-testing:OmniVideoTests/LogicTests -only-testing:OmniVideoTests/ProviderTests -only-testing:OmniVideoTests/FeatureTests
+          - name: pipeline
+            tests: >-
+              -only-testing:OmniVideoTests/PipelineTests
+              -skip-testing:OmniVideoTests/PipelineTests/testALongStretchIsWatchedInParts
+              -skip-testing:OmniVideoTests/PipelineTests/testALongVideoIsWorkedThroughInParts
+              -skip-testing:OmniVideoTests/PipelineTests/testALongRecordingIsListenedToInParts
+          - name: long stretch
+            tests: -only-testing:OmniVideoTests/PipelineTests/testALongStretchIsWatchedInParts
+          - name: long video
+            tests: -only-testing:OmniVideoTests/PipelineTests/testALongVideoIsWorkedThroughInParts
+          - name: long recording
+            tests: -only-testing:OmniVideoTests/PipelineTests/testALongRecordingIsListenedToInParts
+    name: test (${{ matrix.name }})
     steps:
       - uses: actions/checkout@v7
 
       - name: Test
         run: |
           python3 Scripts/check-translations.py
-          xcodebuild -project OmniVideo.xcodeproj -scheme OmniVideo -derivedDataPath build/test test \
-            -test-timeouts-enabled YES -default-test-execution-time-allowance 600 -skip-testing:OmniVideoTests/LiveTests \
-            > tests.log 2>&1 || { grep -E "error:|failed|\*\* " tests.log | sort -u | head -40; exit 1; }
-          grep -E "Executed" tests.log | tail -1
+          failed=0
+          xcodebuild -project OmniVideo.xcodeproj -scheme OmniVideo -derivedDataPath build/test test ${{ matrix.tests }} \
+            -test-timeouts-enabled YES -default-test-execution-time-allowance 1500 -maximum-test-execution-time-allowance 1500 > tests.log 2>&1 || failed=1
+          echo "Slowest:"; grep -E "^Test Case .*(passed|failed) \(" tests.log | sed -E "s/.*\.([A-Za-z]+ [A-Za-z0-9]+)\]' ([a-z]+) \(([0-9.]+).*/\3 \2 \1/" | sort -rn | head -8
+          [ $failed = 0 ] || { grep -E "error: |\*\* |Restarting|crash" tests.log | sort -u | cut -c1-500 | head -40; exit 1; }
+          grep -E "Executed [0-9]+ test" tests.log | tail -1
 
   release:
     needs: test

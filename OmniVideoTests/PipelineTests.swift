@@ -31,7 +31,8 @@ final class PipelineTests: XCTestCase {
         return settings
     }
 
-    private func wait(_ seconds: Double = 60, until done: () -> Bool) async throws {
+    /// Generous, because Macs at GitHub are several times slower.
+    private func wait(_ seconds: Double = 300, until done: () -> Bool) async throws {
         let deadline = Date().addingTimeInterval(seconds)
         while !done() {
             guard Date() < deadline else { return XCTFail("timed out") }
@@ -355,6 +356,8 @@ final class PipelineTests: XCTestCase {
         try library.db.save(Note(overview: "Words", highlights: [.init(id: "h", text: "point")], actions: [], sections: [
             NoteSection(id: "s", start: 0, title: "One", body: "\(long)\n\n- list\n- items\n\nLast"), NoteSection(id: "u", start: 30, title: "Two", body: "| a | b |\n| --- | --- |\n| 1 | 2 |\n\n\(long)")]), for: item.id)
         let document = VideoDocument(id: item.id, library: library), editor = NoteEditor(document: document, library: library)
+        // Wide enough for a picture beside the text, also where scroll bars take up room.
+        editor.webView.setFrameSize(CGSize(width: 760, height: 600))
         try await wait(10) { editor.webView.isLoading == false }
         try await Task.sleep(for: .seconds(1))
         let answer = try await editor.webView.callAsyncJavaScript("""
@@ -572,7 +575,7 @@ final class PipelineTests: XCTestCase {
         library.update(id) { $0.duration = 5600; $0.status = .ready }
         try library.db.save(Checkpoint(framesDone: true, transcriptDone: true, notesDone: true, textDone: true, translationDone: true), for: id)
         processor.watch(id, 0...5600, isWhole: false)
-        try await wait(240) { library.item(id)!.status == .ready }
+        try await wait(1200) { library.item(id)!.status == .ready }
         XCTAssertNil(library.problem)
         XCTAssertEqual(FakeGemini.log.filter { $0 == "POST /put" }.count, 2)
         XCTAssertEqual(try library.db.note(id)?.sections.map(\.start), [1, 2801])
