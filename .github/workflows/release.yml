@@ -102,8 +102,8 @@ jobs:
         # Copies in use look for the archive as soon as the release is out, so everything is there before.
         run: |
           gh release view "$VERSION" > /dev/null 2>&1 || gh release create "$VERSION" --target "$GITHUB_SHA" --draft --title "Reelread ${VERSION#v}" \
-            --notes "Unzip Reelread.zip and move Reelread to your Applications folder. Needs macOS 15 and Apple silicon."
-          gh release upload "$VERSION" build/ship/out/Reelread.zip build/ship/out/appcast.xml --clobber
+            --notes "Open Reelread.dmg and drag Reelread to the Applications folder. Needs macOS 15 and Apple silicon."
+          gh release upload "$VERSION" build/ship/out/Reelread.dmg build/ship/out/appcast.xml --clobber
           gh release edit "$VERSION" --draft=false --latest
 
       - name: Put the certificate away

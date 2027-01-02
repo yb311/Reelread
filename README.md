@@ -4,7 +4,8 @@ A native Mac app that turns any video or recording into illustrated notes, subti
 library where every spoken word and every picture can be searched. It works with Gemini, OpenAI,
 Ollama, LM Studio and others, or with models that run on the Mac itself.
 
-Finished versions are under [Releases](https://github.com/yb311/Reelread/releases). They need macOS 15 and Apple silicon.
+Download [Reelread.dmg](https://github.com/yb311/Reelread/releases/latest/download/Reelread.dmg), open it and drag Reelread to the
+Applications folder. It needs macOS 15 and Apple silicon, and keeps itself up to date.
 
 ## Build
 

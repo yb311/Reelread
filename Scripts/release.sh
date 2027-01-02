@@ -8,7 +8,7 @@
 #   NOTARY_APPLE_ID, NOTARY_PASSWORD, SIGNING_TEAM   for Apple's check; needed unless the identity is "-"
 #   FEED              another address for the feed, for trials
 #   BUNDLE_ID, CONFIGURATION   for trials
-# The results are in build/ship/out: Reelread.zip and appcast.xml.
+# The results are in build/ship/out: Reelread.dmg and appcast.xml.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 : "${VERSION:?}" "${BUILD:?}" "${UPDATE_KEY:?}"
@@ -43,26 +43,49 @@ for tool in ffmpeg llama-server; do sign "$APP/Contents/MacOS/$tool"; done
 sign --entitlements Config/Reelread.entitlements "$APP"
 codesign --verify --deep --strict "$APP"
 
-ZIP=$OUT/Reelread.zip
-pack() { rm -f "$ZIP"; ditto -c -k --sequesterRsrc --keepParent "$APP" "$ZIP"; }
-pack
-if [ "$IDENTITY" != - ]; then
-  echo "Waiting for Apple's check"
+DISK=$OUT/Reelread.dmg
+# A disk image with the app next to the Applications folder, to drag it there. Copies in use update from it too.
+pack() {
+  local stage=$SHIP/disk
+  rm -rf "$stage" "$DISK"; mkdir -p "$stage"
+  ditto "$APP" "$stage/Reelread.app"; ln -s /Applications "$stage/Applications"
+  python3 Scripts/disk-window.py "$stage/.DS_Store"
+  # Now and then the system still holds on to the image; that passes.
+  for try in 1 2 3 4 5; do
+    hdiutil create -quiet -ov -volname Reelread -srcfolder "$stage" -fs HFS+ -format ULFO "$DISK" && break
+    [ $try -lt 5 ] || { echo "The disk image cannot be made."; exit 1; }
+    sleep 5
+  done
+  rm -rf "$stage"
+  [ "$IDENTITY" = - ] || codesign --force --sign "$IDENTITY" --timestamp "$DISK"
+}
+# Apple's check of a file, whose ticket is then fixed to $2, so that it also opens without a connection.
+notarize() {
   notary() { xcrun notarytool "$@" --apple-id "${NOTARY_APPLE_ID:?}" --password "${NOTARY_PASSWORD:?}" --team-id "${SIGNING_TEAM:?}"; }
-  notary submit "$ZIP" --wait --timeout 30m --output-format json > "$OUT/notary.json" || { cat "$OUT/notary.json"; exit 1; }
-  if [ "$(plutil -extract status raw -o - "$OUT/notary.json")" != Accepted ]; then
-    notary log "$(plutil -extract id raw -o - "$OUT/notary.json")"
+  notary submit "$1" --wait --timeout 30m --output-format json > "$SHIP/notary.json" || { cat "$SHIP/notary.json"; exit 1; }
+  if [ "$(plutil -extract status raw -o - "$SHIP/notary.json")" != Accepted ]; then
+    notary log "$(plutil -extract id raw -o - "$SHIP/notary.json")"
     exit 1
   fi
-  xcrun stapler staple -q "$APP"
+  xcrun stapler staple -q "$2"
+}
+if [ "$IDENTITY" != - ]; then
+  echo "Waiting for Apple's check"
+  ditto -c -k --sequesterRsrc --keepParent "$APP" "$SHIP/app.zip"
+  notarize "$SHIP/app.zip" "$APP"
   spctl --assess --type execute "$APP"
-  pack
+fi
+echo "Packing"
+pack
+if [ "$IDENTITY" != - ]; then
+  notarize "$DISK" "$DISK"
+  spctl --assess --type open --context context:primary-signature "$DISK"
 fi
 
 echo "Writing the feed"
 SIGN_UPDATE=$SHIP/SourcePackages/artifacts/sparkle/Sparkle/bin/sign_update
-SIGNATURE=$("$SIGN_UPDATE" --ed-key-file - -p "$ZIP" <<< "$UPDATE_KEY")
-"$SIGN_UPDATE" --verify --ed-key-file - "$ZIP" "$SIGNATURE" <<< "$UPDATE_KEY"
+SIGNATURE=$("$SIGN_UPDATE" --ed-key-file - -p "$DISK" <<< "$UPDATE_KEY")
+"$SIGN_UPDATE" --verify --ed-key-file - "$DISK" "$SIGNATURE" <<< "$UPDATE_KEY"
 MINIMUM=$(plutil -extract LSMinimumSystemVersion raw -o - "$APP/Contents/Info.plist")
 cat > "$OUT/appcast.xml" <<XML
 <?xml version="1.0" encoding="utf-8"?>
@@ -76,11 +99,11 @@ cat > "$OUT/appcast.xml" <<XML
       <sparkle:shortVersionString>$VERSION</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>$MINIMUM</sparkle:minimumSystemVersion>
       <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
-      <enclosure url="${ARCHIVE:-$DOWNLOADS/v$VERSION/Reelread.zip}" length="$(stat -f %z "$ZIP")" type="application/octet-stream" sparkle:edSignature="$SIGNATURE"/>
+      <enclosure url="${ARCHIVE:-$DOWNLOADS/v$VERSION/Reelread.dmg}" length="$(stat -f %z "$DISK")" type="application/octet-stream" sparkle:edSignature="$SIGNATURE"/>
     </item>
   </channel>
 </rss>
 XML
 plutil -convert xml1 -o /dev/null "$APP/Contents/Info.plist"
 xmllint --noout "$OUT/appcast.xml"
-echo "Ready: $ZIP"
+echo "Ready: $DISK"
