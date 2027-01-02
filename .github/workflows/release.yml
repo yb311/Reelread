@@ -100,11 +100,19 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           VERSION: v0.1.${{ github.run_number }}
         # Copies in use look for the archive as soon as the release is out, so everything is there before.
+        # GitHub sometimes fails for a moment; every step can be repeated.
         run: |
-          gh release view "$VERSION" > /dev/null 2>&1 || gh release create "$VERSION" --target "$GITHUB_SHA" --draft --title "Reelread ${VERSION#v}" \
-            --notes "Open Reelread.dmg and drag Reelread to the Applications folder. Needs macOS 15 and Apple silicon."
-          gh release upload "$VERSION" build/ship/out/Reelread.dmg build/ship/out/appcast.xml --clobber
-          gh release edit "$VERSION" --draft=false --latest
+          publish() {
+            { gh release view "$VERSION" > /dev/null 2>&1 || gh release create "$VERSION" --target "$GITHUB_SHA" --draft --title "Reelread ${VERSION#v}" \
+              --notes "Open Reelread.dmg and drag Reelread to the Applications folder. Needs macOS 15 and Apple silicon."; } &&
+            gh release upload "$VERSION" build/ship/out/Reelread.dmg build/ship/out/appcast.xml --clobber &&
+            gh release edit "$VERSION" --draft=false --latest
+          }
+          for wait in 10 30 60 120 0; do
+            if publish; then exit 0; fi
+            echo "Not published, trying again in $wait seconds"; sleep "$wait"
+          done
+          exit 1
 
       - name: Put the certificate away
         if: always() && steps.keys.outputs.found == 'yes'
