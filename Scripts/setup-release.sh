@@ -22,7 +22,7 @@ identity=$(echo "$line" | grep -oE '[0-9A-F]{40}' | head -1) name=$(echo "$line"
 team=$(echo "$name" | sed 's/.*(\(.*\))$/\1/')
 [ -n "$identity" ] || { echo "没有这一个。"; exit 1; }
 expires=$(security find-certificate -a -Z -p -c "$name" | awk -v id="$identity" '/^SHA-1 hash/ {on = ($3 == id)} on && /BEGIN CERT/ {go = 1} go {print} /END CERT/ {go = 0}' | openssl x509 -noout -enddate | cut -d= -f2)
-echo "到期：$expires。到期后要换新证书才能再发版。"
+echo "到期：${expires}。到期后要换新证书才能再发版。"
 echo "下载这个应用的人会看到这个名字：$name"
 yes "你有权用这张证书发布 Reelread 吗？" || exit 1
 
