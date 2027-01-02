@@ -6,7 +6,14 @@ cd "$(dirname "$0")/.."
 SOURCE=yb311/Reelread
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 say() { printf '\n\033[1m%s\033[0m\n' "$1"; }
-yes() { local answer; read -r -p "$1 (y/n) " answer; [ "$answer" = y ]; }
+# 只认明确的 y 或 n：粘贴时多带的回车不算回答。
+yes() {
+  local answer
+  while read -r -p "$1 (y/n) " answer; do
+    case "$answer" in y|Y) return 0;; n|N) echo "好，到此为止。"; return 1;; esac
+  done
+  return 1
+}
 secret() { gh secret set "$1" --repo "$SOURCE"; }
 
 gh auth status > /dev/null 2>&1 || { echo "先运行 gh auth login 登录 GitHub。"; exit 1; }
@@ -29,9 +36,14 @@ yes "你有权用这张证书发布 Reelread 吗？" || exit 1
 say "2/4 Apple 公证"
 echo "Apple 要先检查应用，别人的 Mac 才会放行。需要上面这张证书所属的 Apple 账号，和一个“App 专用密码”"
 echo "（在 account.apple.com → 登录与安全 → App 专用密码 里创建）。"
-read -r -p "Apple 账号：" account
-read -r -s -p "App 专用密码（输入时不显示）：" password; echo
-xcrun notarytool history --apple-id "$account" --password "$password" --team-id "$team" > "$work/notary" 2>&1 || { tail -3 "$work/notary"; exit 1; }
+while true; do
+  account="" password=""
+  while [ -z "$account" ]; do read -r -p "Apple 账号：" account; done
+  while [ -z "$password" ]; do read -r -s -p "App 专用密码（输入时不显示）：" password; echo; done
+  echo "正在问 Apple…"
+  xcrun notarytool history --apple-id "$account" --password "$password" --team-id "$team" > "$work/notary" 2>&1 < /dev/null && break
+  tail -3 "$work/notary"; echo "没有通过，再输一次（按 Control-C 退出）。"
+done
 echo "Apple 接受了。"
 
 say "3/4 要做的事"
